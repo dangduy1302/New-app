@@ -300,69 +300,33 @@ fun HeyMelodyCardMockPreview(
     modifier: Modifier = Modifier,
 ) {
     val textColor = if (isDarkCard) PorcelainText else ObsidianInk
-    val closeBg = if (isDarkCard) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.06f)
-    val closeBorder = if (isDarkCard) Color.White.copy(alpha = 0.22f) else Color.Black.copy(alpha = 0.06f)
 
     LiquidGlassCard(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 320.dp),
-        cornerRadius = 34.dp,
+            .heightIn(min = 310.dp),
+        cornerRadius = 32.dp,
         darkOverride = isDarkCard,
-        contentPadding = 20.dp,
-        elevation = if (isDarkCard) 20.dp else 14.dp,
+        contentPadding = 24.dp,
+        elevation = if (isDarkCard) 18.dp else 12.dp,
         onClick = onOpenDetails,
     ) {
         Column(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Box(
-                modifier = Modifier
-                    .width(36.dp)
-                    .height(4.dp)
-                    .clip(CircleShape)
-                    .background(textColor.copy(alpha = 0.20f)),
+            Spacer(modifier = Modifier.height(4.dp))
+
+            Text(
+                text = deviceInfo.displayName,
+                style = MaterialTheme.typography.titleLarge.copy(
+                    fontSize = 18.5.sp,
+                    fontWeight = FontWeight.Bold,
+                ),
+                color = textColor,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
             )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Box(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = deviceInfo.displayName,
-                    style = MaterialTheme.typography.headlineMedium.copy(
-                        fontSize = 24.sp,
-                        fontWeight = FontWeight.Bold,
-                    ),
-                    color = textColor,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .padding(horizontal = 46.dp),
-                )
-
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.align(Alignment.CenterEnd),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clip(CircleShape)
-                            .background(closeBg)
-                            .border(0.8.dp, closeBorder, CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = stringResource(R.string.cd_close_popup),
-                            tint = textColor.copy(alpha = 0.85f),
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                }
-            }
 
             Spacer(modifier = Modifier.height(18.dp))
 
@@ -374,7 +338,7 @@ fun HeyMelodyCardMockPreview(
                 animateFloat = true,
             )
 
-            Spacer(modifier = Modifier.height(22.dp))
+            Spacer(modifier = Modifier.height(6.dp))
         }
     }
 }

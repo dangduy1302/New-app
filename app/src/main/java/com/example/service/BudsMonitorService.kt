@@ -140,7 +140,7 @@ class BudsMonitorService : Service() {
                             right = 92,
                             rightCharging = false,
                             case = 65,
-                            caseCharging = true,
+                            caseCharging = false,
                             updatedAtMillis = System.currentTimeMillis(),
                         )
                     } else {

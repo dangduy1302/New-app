@@ -205,7 +205,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 right = 92,
                 rightCharging = false,
                 case = 65,
-                caseCharging = true,
+                caseCharging = false,
                 updatedAtMillis = System.currentTimeMillis(),
             )
         } else {

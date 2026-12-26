@@ -13,7 +13,6 @@ import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -41,8 +40,10 @@ enum class ProductMotionKind {
 }
 
 /**
- * Thẻ hiển thị từng thành phần (Tai trái / Hộp sạc / Tai phải hoặc Tai nghe đơn)
- * phong cách AirPods tối giản: bỏ thanh pin xanh, giữ ảnh 3D nổi với hoạt ảnh xoay nghiêng + bay bồng bềnh mượt mà.
+ * Thẻ hiển thị từng thành phần (L / Case / R hoặc Tai nghe đơn) kiểu AirPods gọn gàng:
+ * - Icon/ảnh 3D nhỏ gọn, font PlusJakartaSans vừa mắt, không có thanh pin xanh.
+ * - Hiển thị tia sét xanh rõ nét khi đang sạc (đặc biệt trên hộp sạc).
+ * - Hoạt ảnh xoay nghiêng / xoay 3D + lơ lửng mượt mà.
  */
 class FloatingProductUnitView(
     context: Context,
@@ -69,18 +70,16 @@ class FloatingProductUnitView(
         clipChildren = false
         clipToPadding = false
 
-        val monoFont = runCatching { ResourcesCompat.getFont(context, R.font.jetbrains_mono) }.getOrNull()
         val sansFont = runCatching { ResourcesCompat.getFont(context, R.font.plus_jakarta_sans) }.getOrNull()
 
         val imgPx = if (showProductImage) {
             (imageSizeDp * d).toInt()
         } else {
-            ((if (imageSizeDp >= 140) 118 else 86) * d).toInt()
+            ((if (imageSizeDp >= 110) 92 else 70) * d).toInt()
         }
-        // Chiều cao khung ảnh đồng nhất theo hàng để các con số % luôn thẳng hàng ngang tuyệt đối
         val slotHeightPx = when (motionKind) {
-            ProductMotionKind.OVER_EAR -> (168 * d).toInt()
-            else -> if (showProductImage) (132 * d).toInt() else (92 * d).toInt()
+            ProductMotionKind.OVER_EAR -> (140 * d).toInt()
+            else -> if (showProductImage) (118 * d).toInt() else (104 * d).toInt()
         }
 
         visualContainer = FrameLayout(context).apply {
@@ -124,19 +123,19 @@ class FloatingProductUnitView(
             },
         )
 
-        // Hàng hiển thị % có chiều cao cố định + icon sạc đặt đối xứng bên phải để số % luôn nằm chính giữa
-        val boltSlotPx = (16 * d).toInt()
+        // Chữ % căn giữa tuyệt đối với đệm đối xứng cho tia sét sạc
+        val boltSlotPx = (14 * d).toInt()
         val readoutRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER
-            setPadding(0, (12 * d).toInt(), 0, 0)
+            setPadding(0, (24 * d).toInt(), 0, 0)
         }
 
         val leftSpacer = View(context)
         percentText = TextView(context).apply {
             text = "--"
-            textSize = 21f
-            typeface = Typeface.create(monoFont ?: Typeface.DEFAULT_BOLD, Typeface.BOLD)
+            textSize = 16f
+            typeface = Typeface.create(sansFont ?: Typeface.DEFAULT, Typeface.BOLD)
             fontFeatureSettings = "tnum"
             setTextColor(if (isDark) 0xFFFFFFFF.toInt() else 0xFF09090B.toInt())
             gravity = Gravity.CENTER
@@ -146,7 +145,7 @@ class FloatingProductUnitView(
 
         chargingIcon = ImageView(context).apply {
             setImageResource(R.drawable.ic_bolt_charge)
-            setColorFilter(if (isDark) 0xE6FFFFFF.toInt() else 0xFF1C1C1E.toInt())
+            setColorFilter(0xFF28CD41.toInt())
             scaleType = ImageView.ScaleType.FIT_CENTER
             visibility = View.INVISIBLE
             contentDescription = context.getString(R.string.label_charging)
@@ -155,11 +154,11 @@ class FloatingProductUnitView(
         readoutRow.addView(leftSpacer, LayoutParams(boltSlotPx, (1 * d).toInt()))
         readoutRow.addView(
             percentText,
-            LayoutParams(LayoutParams.WRAP_CONTENT, (28 * d).toInt()),
+            LayoutParams(LayoutParams.WRAP_CONTENT, (22 * d).toInt()),
         )
         readoutRow.addView(
             chargingIcon,
-            LayoutParams(boltSlotPx, (15 * d).toInt()).apply {
+            LayoutParams(boltSlotPx, (13 * d).toInt()).apply {
                 gravity = Gravity.CENTER_VERTICAL
                 leftMargin = (2 * d).toInt()
             },
@@ -168,13 +167,13 @@ class FloatingProductUnitView(
 
         labelView = TextView(context).apply {
             text = labelText
-            textSize = 12.5f
+            textSize = 11.5f
             typeface = Typeface.create(sansFont ?: Typeface.DEFAULT, Typeface.NORMAL)
             setTextColor(if (isDark) 0xFFA1A1AA.toInt() else 0xFF6E6E73.toInt())
             gravity = Gravity.CENTER
             includeFontPadding = false
             maxLines = 1
-            setPadding(0, (4 * d).toInt(), 0, 0)
+            setPadding(0, (6 * d).toInt(), 0, 0)
         }
         addView(labelView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     }
@@ -184,16 +183,15 @@ class FloatingProductUnitView(
         entranceStarted = true
         val target = productImage ?: visualContainer
 
-        // Hoạt ảnh xuất hiện kiểu AirPods: bật lên từ dưới + phóng nhẹ + xoay 3D vào vị trí
         val startRotY = when (motionKind) {
-            ProductMotionKind.LEFT_BUD -> -20f
-            ProductMotionKind.RIGHT_BUD -> 20f
-            ProductMotionKind.CASE -> -18f
-            ProductMotionKind.OVER_EAR -> -22f
+            ProductMotionKind.LEFT_BUD -> -18f
+            ProductMotionKind.RIGHT_BUD -> 18f
+            ProductMotionKind.CASE -> -16f
+            ProductMotionKind.OVER_EAR -> -20f
         }
-        target.scaleX = 0.72f
-        target.scaleY = 0.72f
-        target.translationY = 24f * d
+        target.scaleX = 0.74f
+        target.scaleY = 0.74f
+        target.translationY = 18f * d
         target.rotationY = startRotY
         target.alpha = 0f
 
@@ -204,12 +202,11 @@ class FloatingProductUnitView(
             .rotationY(0f)
             .alpha(1f)
             .setStartDelay(delayMs)
-            .setDuration(520L)
-            .setInterpolator(OvershootInterpolator(1.1f))
+            .setDuration(480L)
+            .setInterpolator(OvershootInterpolator(1.05f))
             .start()
 
-        // Khởi chạy hoạt ảnh lơ lửng + nghiêng/xoay 3D liên tục ngay sau khi xuất hiện
-        postDelayed({ startContinuousShowcase() }, delayMs + 420L)
+        postDelayed({ startContinuousShowcase() }, delayMs + 390L)
     }
 
     private fun startContinuousShowcase() {
@@ -217,7 +214,7 @@ class FloatingProductUnitView(
         if (!isAttachedToWindow) return
         idleAnimatorSet?.cancel()
 
-        val floatY = ObjectAnimator.ofFloat(target, View.TRANSLATION_Y, 0f, -6.5f * d, 0f).apply {
+        val floatY = ObjectAnimator.ofFloat(target, View.TRANSLATION_Y, 0f, -5.0f * d, 0f).apply {
             duration = when (motionKind) {
                 ProductMotionKind.CASE -> 2900L
                 ProductMotionKind.OVER_EAR -> 3100L
@@ -227,12 +224,12 @@ class FloatingProductUnitView(
             interpolator = AccelerateDecelerateInterpolator()
         }
 
-        val scaleX = ObjectAnimator.ofFloat(target, View.SCALE_X, 1f, 1.045f, 1f).apply {
+        val scaleX = ObjectAnimator.ofFloat(target, View.SCALE_X, 1f, 1.04f, 1f).apply {
             duration = 2800L
             repeatCount = ValueAnimator.INFINITE
             interpolator = AccelerateDecelerateInterpolator()
         }
-        val scaleY = ObjectAnimator.ofFloat(target, View.SCALE_Y, 1f, 1.045f, 1f).apply {
+        val scaleY = ObjectAnimator.ofFloat(target, View.SCALE_Y, 1f, 1.04f, 1f).apply {
             duration = 2800L
             repeatCount = ValueAnimator.INFINITE
             interpolator = AccelerateDecelerateInterpolator()
@@ -291,7 +288,7 @@ class FloatingProductUnitView(
         percentText.setTextColor(
             when {
                 !valid -> if (isDark) 0xFF6E6E77.toInt() else 0xFF9CA3AF.toInt()
-                level <= 20 && !charging -> 0xFFFF453A.toInt()
+                !charging && level < 20 -> 0xFFFF453A.toInt()
                 else -> if (isDark) 0xFFFFFFFF.toInt() else 0xFF09090B.toInt()
             }
         )
@@ -313,17 +310,17 @@ class FloatingProductUnitView(
 
         private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = 5.5f * d
+            strokeWidth = 4.5f * d
             color = if (isDark) 0x26FFFFFF else 0x1609090B
         }
         private val arcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = 5.5f * d
+            strokeWidth = 4.5f * d
             strokeCap = Paint.Cap.ROUND
         }
         private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = if (isDark) 0xFFFFFFFF.toInt() else 0xFF09090B.toInt()
-            textSize = 20f * d
+            textSize = 15.5f * d
             typeface = Typeface.DEFAULT_BOLD
             textAlign = Paint.Align.CENTER
         }
@@ -352,16 +349,20 @@ class FloatingProductUnitView(
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
-            val pad = 6f * d
+            val pad = 5f * d
             rect.set(pad, pad, width - pad, height - pad)
             canvas.drawArc(rect, 0f, 360f, false, trackPaint)
             if (targetLevel in 0..100) {
+                val isLow = !isCharging && targetLevel < 20
                 arcPaint.color = when {
-                    !isCharging && targetLevel <= 20 -> 0xFFFF453A.toInt()
+                    isLow -> 0xFFFF453A.toInt()
                     isDark -> 0xFFFFFFFF.toInt()
                     else -> 0xFF09090B.toInt()
                 }
+                textPaint.color = arcPaint.color
                 canvas.drawArc(rect, -90f, 360f * (animatedLevel / 100f), false, arcPaint)
+            } else {
+                textPaint.color = if (isDark) 0xFF6E6E77.toInt() else 0xFF9CA3AF.toInt()
             }
             val txt = if (targetLevel in 0..100) "${animatedLevel.toInt()}%" else "--"
             val y = height / 2f - (textPaint.descent() + textPaint.ascent()) / 2f
@@ -371,9 +372,11 @@ class FloatingProductUnitView(
 }
 
 /**
- * Thẻ Popup nổi phong cách Liquid Glass + AirPods (chiều cao 320dp, bo góc 34dp):
- * - Bỏ hoàn toàn thanh pin xanh & chữ "Đã kết nối".
- * - Ảnh 3D tai nghe / hộp sạc nền trong suốt với hoạt ảnh xoay nghiêng + bay bồng bềnh mượt mà.
+ * Thẻ Popup nổi phong cách Liquid Glass + AirPods gọn gàng:
+ * - Bỏ dấu X và thanh ngang nhỏ ở trên cùng.
+ * - Cỡ chữ & ảnh 3D cân đối, thanh thoát.
+ * - Tự động chỉ hiện 1 bên tai + Case khi chỉ kết nối 1 tai (lọc cả trường hợp 0% không sạc).
+ * - Nhãn gọn đối xứng: L / Case / R.
  */
 @SuppressLint("ViewConstructor")
 class HeyMelodyPopupView(
@@ -394,7 +397,7 @@ class HeyMelodyPopupView(
             (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
     }
 
-    private val cornerRadiusPx = 34f * d
+    private val cornerRadiusPx = 32f * d
     private val cardRect = RectF()
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -415,92 +418,36 @@ class HeyMelodyPopupView(
     init {
         orientation = VERTICAL
         setWillNotDraw(false)
-        minimumHeight = (320 * d).toInt()
+        minimumHeight = (310 * d).toInt()
         clipChildren = false
         clipToPadding = false
-        setPadding((20 * d).toInt(), (12 * d).toInt(), (20 * d).toInt(), (24 * d).toInt())
-        elevation = 28f * d
+        setPadding((18 * d).toInt(), (28 * d).toInt(), (18 * d).toInt(), (30 * d).toInt())
+        elevation = 26f * d
 
         val sansFont = runCatching { ResourcesCompat.getFont(context, R.font.plus_jakarta_sans) }.getOrNull()
 
-        val handle = View(context).apply {
-            background = GradientDrawable().apply {
-                setColor(if (isDark) 0x3DFFFFFF else 0x2609090B)
-                cornerRadius = 4f * d
-            }
-        }
-        addView(
-            handle,
-            LayoutParams((36 * d).toInt(), (4 * d).toInt()).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                bottomMargin = (10 * d).toInt()
-            },
-        )
-
-        val header = FrameLayout(context).apply {
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = (18 * d).toInt()
-            }
-        }
-
         titleView = TextView(context).apply {
             text = deviceInfo.displayName
-            textSize = 24f
+            textSize = 18.5f
             typeface = Typeface.create(sansFont ?: Typeface.DEFAULT_BOLD, Typeface.BOLD)
             setTextColor(if (isDark) 0xFFFFFFFF.toInt() else 0xFF09090B.toInt())
             gravity = Gravity.CENTER
+            includeFontPadding = false
             maxLines = 1
         }
-        header.addView(
+        addView(
             titleView,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-            ).apply {
-                gravity = Gravity.CENTER
-                leftMargin = (46 * d).toInt()
-                rightMargin = (46 * d).toInt()
-                topMargin = (2 * d).toInt()
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = (18 * d).toInt()
             },
         )
 
-        val closeVisualSize = (32 * d).toInt()
-        val closeTouchSize = (48 * d).toInt()
-        val closeWrapper = FrameLayout(context).apply {
-            contentDescription = context.getString(R.string.cd_close_popup)
-            setOnClickListener {
-                onInteraction()
-                onDismissClick()
-            }
-        }
-        val closeBadge = TextView(context).apply {
-            text = "✕"
-            textSize = 13f
-            gravity = Gravity.CENTER
-            setTextColor(if (isDark) 0xE6FFFFFF.toInt() else 0xFF1C1C1E.toInt())
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(if (isDark) 0x26FFFFFF else 0x1209090B)
-                setStroke((0.8f * d).toInt(), if (isDark) 0x33FFFFFF else 0x14000000)
-            }
-        }
-        closeWrapper.addView(
-            closeBadge,
-            FrameLayout.LayoutParams(closeVisualSize, closeVisualSize, Gravity.CENTER),
-        )
-        header.addView(
-            closeWrapper,
-            FrameLayout.LayoutParams(closeTouchSize, closeTouchSize, Gravity.END or Gravity.CENTER_VERTICAL),
-        )
-        addView(header)
-
         bodyContainer = LinearLayout(context).apply {
             orientation = HORIZONTAL
-            gravity = Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM
-            minimumHeight = (218 * d).toInt()
+            gravity = Gravity.CENTER_HORIZONTAL or Gravity.CENTER_VERTICAL
+            minimumHeight = (210 * d).toInt()
             clipChildren = false
             clipToPadding = false
-            setPadding(0, (6 * d).toInt(), 0, (4 * d).toInt())
         }
         addView(bodyContainer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
@@ -536,7 +483,7 @@ class HeyMelodyPopupView(
 
         glowPaint.shader = RadialGradient(
             w * 0.5f, 0f, w * 0.72f,
-            if (isDark) intArrayOf(0x28FFFFFF, 0x00FFFFFF) else intArrayOf(0xFFFFFFFF.toInt(), 0x00FFFFFF),
+            if (isDark) intArrayOf(0x26FFFFFF, 0x00FFFFFF) else intArrayOf(0xFFFFFFFF.toInt(), 0x00FFFFFF),
             null,
             Shader.TileMode.CLAMP,
         )
@@ -562,10 +509,13 @@ class HeyMelodyPopupView(
         super.onDraw(canvas)
     }
 
+    private fun isBudActive(level: Int, charging: Boolean): Boolean =
+        level in 1..100 || (level == 0 && charging)
+
     private fun resolveLayoutSignature(formFactor: SonyFormFactor, battery: BatteryState): String {
         if (formFactor != SonyFormFactor.TRUE_WIRELESS) return formFactor.name
-        val hasL = battery.left in 0..100
-        val hasR = battery.right in 0..100
+        val hasL = isBudActive(battery.left, battery.leftCharging)
+        val hasR = isBudActive(battery.right, battery.rightCharging)
         return when {
             hasL && !hasR -> "TWS_LEFT_CASE"
             hasR && !hasL -> "TWS_CASE_RIGHT"
@@ -600,7 +550,7 @@ class HeyMelodyPopupView(
                     R.drawable.img_xm4_left_bud,
                     isDark,
                     settings.showProductImages,
-                    imageSizeDp = 118,
+                    imageSizeDp = 86,
                     motionKind = ProductMotionKind.LEFT_BUD,
                 )
                 val c = FloatingProductUnitView(
@@ -609,7 +559,7 @@ class HeyMelodyPopupView(
                     R.drawable.img_xm4_case,
                     isDark,
                     settings.showProductImages,
-                    imageSizeDp = 132,
+                    imageSizeDp = 96,
                     motionKind = ProductMotionKind.CASE,
                 )
                 leftUnit = l
@@ -626,7 +576,7 @@ class HeyMelodyPopupView(
                     R.drawable.img_xm4_case,
                     isDark,
                     settings.showProductImages,
-                    imageSizeDp = 132,
+                    imageSizeDp = 96,
                     motionKind = ProductMotionKind.CASE,
                 )
                 val r = FloatingProductUnitView(
@@ -635,7 +585,7 @@ class HeyMelodyPopupView(
                     R.drawable.img_xm4_right_bud,
                     isDark,
                     settings.showProductImages,
-                    imageSizeDp = 118,
+                    imageSizeDp = 86,
                     motionKind = ProductMotionKind.RIGHT_BUD,
                 )
                 caseUnit = c
@@ -652,7 +602,7 @@ class HeyMelodyPopupView(
                     R.drawable.img_xm4_left_bud,
                     isDark,
                     settings.showProductImages,
-                    imageSizeDp = 108,
+                    imageSizeDp = 76,
                     motionKind = ProductMotionKind.LEFT_BUD,
                 )
                 val c = FloatingProductUnitView(
@@ -661,7 +611,7 @@ class HeyMelodyPopupView(
                     R.drawable.img_xm4_case,
                     isDark,
                     settings.showProductImages,
-                    imageSizeDp = 124,
+                    imageSizeDp = 88,
                     motionKind = ProductMotionKind.CASE,
                 )
                 val r = FloatingProductUnitView(
@@ -670,7 +620,7 @@ class HeyMelodyPopupView(
                     R.drawable.img_xm4_right_bud,
                     isDark,
                     settings.showProductImages,
-                    imageSizeDp = 108,
+                    imageSizeDp = 76,
                     motionKind = ProductMotionKind.RIGHT_BUD,
                 )
                 leftUnit = l
@@ -695,7 +645,7 @@ class HeyMelodyPopupView(
                     R.drawable.img_sony_over_ear,
                     isDark,
                     settings.showProductImages,
-                    imageSizeDp = 168,
+                    imageSizeDp = 122,
                     motionKind = ProductMotionKind.OVER_EAR,
                 )
                 singleUnit = s
@@ -714,9 +664,15 @@ class HeyMelodyPopupView(
         rebuildLayoutFor(newInfo.formFactor, battery)
 
         if (newInfo.formFactor == SonyFormFactor.TRUE_WIRELESS) {
-            leftUnit?.setLevel(battery.left, battery.leftCharging)
+            leftUnit?.setLevel(
+                if (isBudActive(battery.left, battery.leftCharging)) battery.left else -1,
+                battery.leftCharging,
+            )
             caseUnit?.setLevel(battery.case, battery.caseCharging)
-            rightUnit?.setLevel(battery.right, battery.rightCharging)
+            rightUnit?.setLevel(
+                if (isBudActive(battery.right, battery.rightCharging)) battery.right else -1,
+                battery.rightCharging,
+            )
         } else {
             singleUnit?.setLevel(battery.primarySingleLevel, battery.primarySingleCharging)
         }

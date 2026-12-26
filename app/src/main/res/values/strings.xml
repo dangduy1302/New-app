@@ -7,9 +7,9 @@
     <string name="status_connecting">Đang kết nối tới tai nghe Sony…</string>
     <string name="status_waiting">Đang chờ tai nghe Sony kết nối</string>
     <string name="status_service_off">Dịch vụ nền đang tắt</string>
-    <string name="label_left_bud">Tai trái</string>
-    <string name="label_charging_case">Hộp sạc</string>
-    <string name="label_right_bud">Tai phải</string>
+    <string name="label_left_bud">L</string>
+    <string name="label_charging_case">Case</string>
+    <string name="label_right_bud">R</string>
     <string name="label_headphone">Tai nghe</string>
     <string name="label_neckband">Tai vòng cổ</string>
     <string name="label_charging">Đang sạc</string>

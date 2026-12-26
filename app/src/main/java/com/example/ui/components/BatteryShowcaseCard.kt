@@ -264,8 +264,8 @@ fun BatteryDisplayForFormFactor(
     animateFloat: Boolean = true,
 ) {
     if (formFactor == SonyFormFactor.TRUE_WIRELESS) {
-        val hasLeft = battery.left in 0..100
-        val hasRight = battery.right in 0..100
+        val hasLeft = battery.left in 1..100 || (battery.left == 0 && battery.leftCharging)
+        val hasRight = battery.right in 1..100 || (battery.right == 0 && battery.rightCharging)
         when {
             hasLeft && !hasRight -> {
                 Row(
@@ -281,7 +281,7 @@ fun BatteryDisplayForFormFactor(
                         imageDescription = stringResource(R.string.cd_left_bud),
                         showProductImage = showProductImages,
                         isDarkCard = isDarkCard,
-                        imageSize = 118.dp,
+                        imageSize = 86.dp,
                         motionKind = ComposeMotionKind.LEFT_BUD,
                         animateFloat = animateFloat,
                         modifier = Modifier.weight(1f),
@@ -294,7 +294,7 @@ fun BatteryDisplayForFormFactor(
                         imageDescription = stringResource(R.string.cd_charging_case),
                         showProductImage = showProductImages,
                         isDarkCard = isDarkCard,
-                        imageSize = 132.dp,
+                        imageSize = 96.dp,
                         motionKind = ComposeMotionKind.CASE,
                         animateFloat = animateFloat,
                         modifier = Modifier.weight(1f),
@@ -315,7 +315,7 @@ fun BatteryDisplayForFormFactor(
                         imageDescription = stringResource(R.string.cd_charging_case),
                         showProductImage = showProductImages,
                         isDarkCard = isDarkCard,
-                        imageSize = 132.dp,
+                        imageSize = 96.dp,
                         motionKind = ComposeMotionKind.CASE,
                         animateFloat = animateFloat,
                         modifier = Modifier.weight(1f),
@@ -328,7 +328,7 @@ fun BatteryDisplayForFormFactor(
                         imageDescription = stringResource(R.string.cd_right_bud),
                         showProductImage = showProductImages,
                         isDarkCard = isDarkCard,
-                        imageSize = 118.dp,
+                        imageSize = 86.dp,
                         motionKind = ComposeMotionKind.RIGHT_BUD,
                         animateFloat = animateFloat,
                         modifier = Modifier.weight(1f),
@@ -343,13 +343,13 @@ fun BatteryDisplayForFormFactor(
                 ) {
                     BatteryUnitTile(
                         label = stringResource(R.string.label_left_bud),
-                        level = battery.left,
+                        level = if (hasLeft) battery.left else -1,
                         isCharging = battery.leftCharging,
                         drawableRes = R.drawable.img_xm4_left_bud,
                         imageDescription = stringResource(R.string.cd_left_bud),
                         showProductImage = showProductImages,
                         isDarkCard = isDarkCard,
-                        imageSize = 108.dp,
+                        imageSize = 76.dp,
                         motionKind = ComposeMotionKind.LEFT_BUD,
                         animateFloat = animateFloat,
                         modifier = Modifier.weight(1f),
@@ -362,20 +362,20 @@ fun BatteryDisplayForFormFactor(
                         imageDescription = stringResource(R.string.cd_charging_case),
                         showProductImage = showProductImages,
                         isDarkCard = isDarkCard,
-                        imageSize = 124.dp,
+                        imageSize = 88.dp,
                         motionKind = ComposeMotionKind.CASE,
                         animateFloat = animateFloat,
                         modifier = Modifier.weight(1f),
                     )
                     BatteryUnitTile(
                         label = stringResource(R.string.label_right_bud),
-                        level = battery.right,
+                        level = if (hasRight) battery.right else -1,
                         isCharging = battery.rightCharging,
                         drawableRes = R.drawable.img_xm4_right_bud,
                         imageDescription = stringResource(R.string.cd_right_bud),
                         showProductImage = showProductImages,
                         isDarkCard = isDarkCard,
-                        imageSize = 108.dp,
+                        imageSize = 76.dp,
                         motionKind = ComposeMotionKind.RIGHT_BUD,
                         animateFloat = animateFloat,
                         modifier = Modifier.weight(1f),
@@ -401,7 +401,7 @@ fun BatteryDisplayForFormFactor(
                 imageDescription = stringResource(R.string.cd_headphone),
                 showProductImage = showProductImages,
                 isDarkCard = isDarkCard,
-                imageSize = 168.dp,
+                imageSize = 122.dp,
                 motionKind = ComposeMotionKind.OVER_EAR,
                 animateFloat = animateFloat,
             )
@@ -507,7 +507,7 @@ private fun BatteryUnitTile(
     val density = LocalDensity.current.density
     val ringAccent = when {
         !valid -> if (isDarkCard) Color.White.copy(alpha = 0.20f) else Color.Black.copy(alpha = 0.14f)
-        level <= 20 && !isCharging -> BatteryLowCoral
+        !isCharging && level < 20 -> BatteryLowCoral
         isDarkCard -> Color.White
         else -> Color(0xFF09090B)
     }
@@ -520,7 +520,7 @@ private fun BatteryUnitTile(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         if (showProductImage) {
-            val slotHeight = if (motionKind == ComposeMotionKind.OVER_EAR) 168.dp else 132.dp
+            val slotHeight = if (motionKind == ComposeMotionKind.OVER_EAR) 140.dp else 118.dp
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -544,8 +544,8 @@ private fun BatteryUnitTile(
                 )
             }
         } else {
-            val slotHeight = if (motionKind == ComposeMotionKind.OVER_EAR) 124.dp else 92.dp
-            val ringSize = if (imageSize >= 140.dp) 118.dp else 86.dp
+            val slotHeight = if (motionKind == ComposeMotionKind.OVER_EAR) 116.dp else 100.dp
+            val ringSize = if (imageSize >= 110.dp) 92.dp else 70.dp
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -557,7 +557,7 @@ private fun BatteryUnitTile(
                     contentAlignment = Alignment.Center,
                 ) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
-                        val strokeWidth = 5.5.dp.toPx()
+                        val strokeWidth = 4.5.dp.toPx()
                         drawArc(
                             color = trackColor,
                             startAngle = 0f,
@@ -578,63 +578,65 @@ private fun BatteryUnitTile(
                     Text(
                         text = if (valid) "$level%" else "--",
                         style = MaterialTheme.typography.titleMedium.copy(
-                            fontFamily = JetBrainsMonoFontFamily,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 20.sp,
+                            fontSize = 15.5.sp,
                             fontFeatureSettings = "tnum",
                         ),
-                        color = primaryTextColor,
+                        color = when {
+                            !valid -> secondaryTextColor
+                            !isCharging && level < 20 -> BatteryLowCoral
+                            else -> primaryTextColor
+                        },
                         maxLines = 1,
                     )
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(24.dp))
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(28.dp),
+                .height(22.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
-            Spacer(modifier = Modifier.width(16.dp))
+            Spacer(modifier = Modifier.width(14.dp))
             Text(
                 text = if (valid) "$level%" else "--",
                 style = MaterialTheme.typography.titleMedium.copy(
-                    fontFamily = JetBrainsMonoFontFamily,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 21.sp,
+                    fontSize = 16.sp,
                     fontFeatureSettings = "tnum",
                 ),
                 color = when {
                     !valid -> secondaryTextColor
-                    level <= 20 && !isCharging -> BatteryLowCoral
+                    !isCharging && level < 20 -> BatteryLowCoral
                     else -> primaryTextColor
                 },
                 maxLines = 1,
             )
             Box(
-                modifier = Modifier.width(16.dp),
+                modifier = Modifier.width(14.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 if (isCharging && valid) {
                     Icon(
                         imageVector = Icons.Rounded.Bolt,
                         contentDescription = stringResource(R.string.label_charging),
-                        tint = primaryTextColor,
-                        modifier = Modifier.size(15.dp),
+                        tint = HeyEmeraldBright,
+                        modifier = Modifier.size(14.dp),
                     )
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(4.dp))
+        Spacer(modifier = Modifier.height(6.dp))
 
         Text(
             text = label,
-            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.5.sp),
+            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.5.sp),
             color = secondaryTextColor,
             textAlign = TextAlign.Center,
             maxLines = 1,
