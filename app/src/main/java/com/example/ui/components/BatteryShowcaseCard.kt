@@ -602,7 +602,7 @@ private fun BatteryUnitTile(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
-            Spacer(modifier = Modifier.width(14.dp))
+            Spacer(modifier = Modifier.width(18.dp))
             Text(
                 text = if (valid) "$level%" else "--",
                 style = MaterialTheme.typography.titleMedium.copy(
@@ -618,7 +618,7 @@ private fun BatteryUnitTile(
                 maxLines = 1,
             )
             Box(
-                modifier = Modifier.width(14.dp),
+                modifier = Modifier.width(18.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 if (isCharging && valid) {
@@ -626,7 +626,7 @@ private fun BatteryUnitTile(
                         imageVector = Icons.Rounded.Bolt,
                         contentDescription = stringResource(R.string.label_charging),
                         tint = HeyEmeraldBright,
-                        modifier = Modifier.size(14.dp),
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }

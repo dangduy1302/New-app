@@ -123,8 +123,8 @@ class FloatingProductUnitView(
             },
         )
 
-        // Chữ % căn giữa tuyệt đối với đệm đối xứng cho tia sét sạc
-        val boltSlotPx = (14 * d).toInt()
+        // Chữ % căn giữa tuyệt đối với đệm đối xứng cho tia sét sạc bằng cỡ chữ %
+        val boltSlotPx = (18 * d).toInt()
         val readoutRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER
@@ -158,7 +158,7 @@ class FloatingProductUnitView(
         )
         readoutRow.addView(
             chargingIcon,
-            LayoutParams(boltSlotPx, (13 * d).toInt()).apply {
+            LayoutParams(boltSlotPx, (18 * d).toInt()).apply {
                 gravity = Gravity.CENTER_VERTICAL
                 leftMargin = (2 * d).toInt()
             },
