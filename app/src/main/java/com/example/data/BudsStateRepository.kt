@@ -30,9 +30,6 @@ object BudsStateRepository {
     private val _state = MutableStateFlow(BudsLiveState())
     val state: StateFlow<BudsLiveState> = _state.asStateFlow()
 
-    private val _lockPopupDismissTick = MutableStateFlow(0)
-    val lockPopupDismissTick: StateFlow<Int> = _lockPopupDismissTick.asStateFlow()
-
     fun setServiceRunning(running: Boolean) {
         _state.update {
             if (!running) {
@@ -87,7 +84,6 @@ object BudsStateRepository {
     }
 
     fun setDisconnected(detail: String? = null) {
-        _lockPopupDismissTick.update { it + 1 }
         _state.update {
             it.copy(
                 connectionStatus = ConnectionStatus.DISCONNECTED,

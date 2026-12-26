@@ -7,8 +7,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -22,7 +20,7 @@ import com.example.data.PopupSettings
 import com.example.data.PopupThemeMode
 
 /**
- * Hiển thị bản xem thử Popup ngay trong app khi chưa cấp quyền SYSTEM_ALERT_WINDOW.
+ * Hiển thị bản xem thử Popup Liquid Glass ngay trong app khi chưa cấp quyền SYSTEM_ALERT_WINDOW.
  */
 @Composable
 fun InAppPopupPreviewDialog(
@@ -45,7 +43,7 @@ fun InAppPopupPreviewDialog(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp),
+                .padding(horizontal = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             HeyMelodyCardMockPreview(
@@ -53,36 +51,29 @@ fun InAppPopupPreviewDialog(
                 battery = battery,
                 isDarkCard = isDark,
                 showProductImages = settings.showProductImages,
-                isPreviewBadge = true,
                 onDismiss = onDismiss,
                 onOpenDetails = onDismiss,
             )
 
             LiquidGlassCard(
-                shape = RoundedCornerShape(26.dp),
-                isDark = com.example.ui.theme.LocalAppDark.current,
-                elevation = 10.dp,
+                cornerRadius = 26.dp,
+                contentPadding = 16.dp,
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "Để Popup tự nổi lên trên màn hình chính hoặc app khác khi tai nghe Sony kết nối, hãy cấp quyền \"Hiển thị trên ứng dụng khác\".",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    FilledTonalButton(
-                        onClick = {
-                            onDismiss()
-                            onGrantOverlay()
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp),
-                        shape = RoundedCornerShape(24.dp),
-                    ) {
-                        Text("Cấp quyền hiển thị nổi ngay")
-                    }
-                }
+                Text(
+                    text = "Để Popup tự nổi lên trên màn hình chính hoặc app khác khi tai nghe Sony kết nối, hãy cấp quyền \"Hiển thị trên ứng dụng khác\".",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                LiquidGlassPillButton(
+                    text = "Cấp quyền hiển thị nổi ngay",
+                    primary = true,
+                    onClick = {
+                        onDismiss()
+                        onGrantOverlay()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
     }

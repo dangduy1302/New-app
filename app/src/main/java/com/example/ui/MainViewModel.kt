@@ -3,14 +3,12 @@ package com.example.ui
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Application
-import android.app.NotificationManager
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
-import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
@@ -28,49 +26,20 @@ import com.example.data.PopupThemeMode
 import com.example.data.SettingsRepository
 import com.example.overlay.HeyMelodyOverlayManager
 import com.example.service.BudsMonitorService
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 data class PermissionStatus(
     val hasBluetoothConnect: Boolean = false,
     val hasOverlayPermission: Boolean = false,
     val hasNotificationPermission: Boolean = true,
-    val ignoringBatteryOptimizations: Boolean = false,
-    val canUseFullScreenIntent: Boolean = true,
 ) {
     val allCoreGranted: Boolean
         get() = hasBluetoothConnect && hasOverlayPermission
-
-    val allDeepGranted: Boolean
-        get() = allCoreGranted && hasNotificationPermission && ignoringBatteryOptimizations && canUseFullScreenIntent
-
-    val totalCount: Int
-        get() {
-            var total = 2 // Overlay + Battery optimization
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) total += 1 // Bluetooth
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) total += 1 // Notification
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) total += 1 // Full-screen intent
-            return total
-        }
-
-    val grantedCount: Int
-        get() {
-            var granted = 0
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && hasBluetoothConnect) granted += 1
-            if (hasOverlayPermission) granted += 1
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && hasNotificationPermission) granted += 1
-            if (ignoringBatteryOptimizations) granted += 1
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && canUseFullScreenIntent) granted += 1
-            return granted
-        }
 }
 
 data class PairedDeviceInfo(
@@ -82,12 +51,6 @@ data class PairedDeviceInfo(
     val isSonyHeadphone: Boolean
         get() = sonyInfo != null
 }
-
-private data class EnvSnapshot(
-    val permissions: PermissionStatus = PermissionStatus(),
-    val bluetoothEnabled: Boolean = false,
-    val pairedDevices: List<PairedDeviceInfo> = emptyList(),
-)
 
 data class MainUiState(
     val liveState: BudsLiveState = BudsLiveState(),
@@ -105,69 +68,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val envTrigger = MutableStateFlow(0)
 
-    // Optimistic in-memory override so toggles/theme/chips respond in 0ms without waiting on DataStore I/O
-    private val optimisticSettings = MutableStateFlow<PopupSettings?>(null)
-
-    init {
-        viewModelScope.launch {
-            var checkedAutoStart = false
-            settingsRepository.settings.collect { persisted ->
-                val currentOpt = optimisticSettings.value
-                if (currentOpt == null || currentOpt == persisted) {
-                    optimisticSettings.value = persisted
-                }
-                if (!checkedAutoStart) {
-                    checkedAutoStart = true
-                    val syncEnabled = SettingsRepository.isMonitorEnabledSync(appContext)
-                    val shouldStart = syncEnabled != false && (syncEnabled == true || persisted.monitorEnabled || syncEnabled == null)
-                    if (shouldStart && !BudsStateRepository.state.value.serviceRunning && readPermissions().hasBluetoothConnect) {
-                        startMonitorService()
-                    }
-                }
-            }
-        }
-    }
-
-    // Runs expensive Bluetooth Binder + Reflection + Regex strictly on Dispatchers.IO and ONLY when envTrigger bumps
-    private val envSnapshotFlow: StateFlow<EnvSnapshot> = envTrigger
-        .map {
-            val perms = readPermissions()
-            val (btEnabled, bonded) = readBluetoothEnvironment(perms.hasBluetoothConnect)
-            EnvSnapshot(
-                permissions = perms,
-                bluetoothEnabled = btEnabled,
-                pairedDevices = bonded,
-            )
-        }
-        .flowOn(Dispatchers.IO)
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000),
-            initialValue = EnvSnapshot(),
-        )
-
-    private val effectiveSettingsFlow: StateFlow<PopupSettings> = combine(
-        settingsRepository.settings,
-        optimisticSettings,
-    ) { persisted, optimistic ->
-        optimistic ?: persisted
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = PopupSettings(),
-    )
-
     val uiState: StateFlow<MainUiState> = combine(
         BudsStateRepository.state,
-        effectiveSettingsFlow,
-        envSnapshotFlow,
-    ) { live, settings, env ->
+        settingsRepository.settings,
+        envTrigger,
+    ) { live, settings, _ ->
+        val perms = readPermissions()
+        val (btEnabled, bonded) = readBluetoothEnvironment(perms.hasBluetoothConnect)
         MainUiState(
             liveState = live,
             settings = settings,
-            permissions = env.permissions,
-            bluetoothEnabled = env.bluetoothEnabled,
-            pairedDevices = env.pairedDevices,
+            permissions = perms,
+            bluetoothEnabled = btEnabled,
+            pairedDevices = bonded,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -176,13 +89,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     fun refreshEnvironment() {
-        envTrigger.update { it + 1 }
-    }
-
-    fun refreshAndGetPermissions(): PermissionStatus {
-        val perms = readPermissions()
-        envTrigger.update { it + 1 }
-        return perms
+        envTrigger.value += 1
     }
 
     private fun readPermissions(): PermissionStatus {
@@ -206,24 +113,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         val hasOverlay = Settings.canDrawOverlays(appContext)
 
-        val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
-        val ignoringBattery = runCatching {
-            powerManager?.isIgnoringBatteryOptimizations(appContext.packageName) ?: false
-        }.getOrDefault(false)
-
-        val canFullScreen = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            val nm = appContext.getSystemService(NotificationManager::class.java)
-            runCatching { nm?.canUseFullScreenIntent() ?: true }.getOrDefault(true)
-        } else {
-            true
-        }
-
         return PermissionStatus(
             hasBluetoothConnect = hasBt,
             hasOverlayPermission = hasOverlay,
             hasNotificationPermission = hasNotif,
-            ignoringBatteryOptimizations = ignoringBattery,
-            canUseFullScreenIntent = canFullScreen,
         )
     }
 
@@ -272,50 +165,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startMonitorService() {
-        val perms = readPermissions()
-        if (!perms.hasBluetoothConnect) {
-            BudsStateRepository.setError("Cần cấp quyền Bluetooth trước khi bật dịch vụ nền.")
-            refreshEnvironment()
-            return
-        }
-        SettingsRepository.setMonitorEnabledSync(appContext, true)
-        viewModelScope.launch(Dispatchers.IO) { settingsRepository.setMonitorEnabled(true) }
         val intent = Intent(appContext, BudsMonitorService::class.java)
-        runCatching {
-            ContextCompat.startForegroundService(appContext, intent)
-        }.onFailure {
-            BudsStateRepository.setError("Không thể khởi động dịch vụ nền.")
-        }
+        ContextCompat.startForegroundService(appContext, intent)
     }
 
     fun stopMonitorService() {
-        SettingsRepository.setMonitorEnabledSync(appContext, false)
-        viewModelScope.launch(Dispatchers.IO) { settingsRepository.setMonitorEnabled(false) }
-        if (!uiState.value.liveState.serviceRunning) return
         val intent = Intent(appContext, BudsMonitorService::class.java).apply {
             action = BudsMonitorService.ACTION_STOP_SERVICE
         }
-        runCatching { appContext.startService(intent) }
+        appContext.startService(intent)
     }
 
-    fun refreshBattery(): Boolean {
-        val perms = readPermissions()
-        if (!perms.hasBluetoothConnect) {
-            refreshEnvironment()
-            return false
-        }
+    fun refreshBattery() {
         val intent = Intent(appContext, BudsMonitorService::class.java).apply {
             action = BudsMonitorService.ACTION_REFRESH_BATTERY
         }
-        runCatching {
-            if (uiState.value.liveState.serviceRunning) {
-                appContext.startService(intent)
-            } else {
-                ContextCompat.startForegroundService(appContext, intent)
-            }
+        if (uiState.value.liveState.serviceRunning) {
+            appContext.startService(intent)
+        } else {
+            ContextCompat.startForegroundService(appContext, intent)
         }
-        refreshEnvironment()
-        return true
     }
 
     fun resolvePreviewDevice(state: MainUiState = uiState.value): SonyDeviceInfo {
@@ -337,8 +206,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 rightCharging = false,
                 case = 65,
                 caseCharging = true,
-                dualStatusReceived = true,
-                caseStatusReceived = true,
                 updatedAtMillis = System.currentTimeMillis(),
             )
         } else {
@@ -350,6 +217,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Hiển thị trực tiếp Overlay Popup thật nếu đã có quyền SYSTEM_ALERT_WINDOW.
+     * Trả về true nếu đã mở overlay hệ thống, false nếu cần hiện preview trong app.
+     */
     fun triggerSystemPopupPreview(overrideDevice: SonyDeviceInfo? = null): Boolean {
         if (!Settings.canDrawOverlays(appContext)) return false
         val state = uiState.value
@@ -368,59 +239,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return true
     }
 
-    private inline fun updateSettingOptimistically(
-        crossinline transform: (PopupSettings) -> PopupSettings,
-        crossinline persist: suspend () -> Unit,
-    ) {
-        optimisticSettings.update { current ->
-            transform(current ?: uiState.value.settings)
-        }
-        viewModelScope.launch(Dispatchers.IO) { persist() }
-    }
-
     fun setThemeMode(mode: PopupThemeMode) {
-        val updated = uiState.value.settings.copy(themeMode = mode)
-        updateSettingOptimistically(
-            transform = { it.copy(themeMode = mode) },
-            persist = { settingsRepository.setThemeMode(mode) },
-        )
-        if (overlayManager.isShowing) {
-            overlayManager.refreshTheme(updated)
+        viewModelScope.launch {
+            settingsRepository.setThemeMode(mode)
+            overlayManager.refreshTheme(uiState.value.settings.copy(themeMode = mode))
         }
     }
 
     fun setAutoDismissSeconds(seconds: Int) {
-        updateSettingOptimistically(
-            transform = { it.copy(autoDismissSeconds = seconds) },
-            persist = { settingsRepository.setAutoDismissSeconds(seconds) },
-        )
+        viewModelScope.launch { settingsRepository.setAutoDismissSeconds(seconds) }
     }
 
     fun setPopupPosition(position: PopupPosition) {
-        updateSettingOptimistically(
-            transform = { it.copy(position = position) },
-            persist = { settingsRepository.setPopupPosition(position) },
-        )
+        viewModelScope.launch { settingsRepository.setPopupPosition(position) }
     }
 
     fun setAutoShowOnConnect(enabled: Boolean) {
-        updateSettingOptimistically(
-            transform = { it.copy(autoShowOnConnect = enabled) },
-            persist = { settingsRepository.setAutoShowOnConnect(enabled) },
-        )
+        viewModelScope.launch { settingsRepository.setAutoShowOnConnect(enabled) }
     }
 
     fun setShowProductImages(show: Boolean) {
-        updateSettingOptimistically(
-            transform = { it.copy(showProductImages = show) },
-            persist = { settingsRepository.setShowProductImages(show) },
-        )
+        viewModelScope.launch { settingsRepository.setShowProductImages(show) }
     }
 
     fun setPreviewModelCode(modelCode: String) {
-        updateSettingOptimistically(
-            transform = { it.copy(previewModelCode = modelCode) },
-            persist = { settingsRepository.setPreviewModelCode(modelCode) },
-        )
+        viewModelScope.launch { settingsRepository.setPreviewModelCode(modelCode) }
     }
 }

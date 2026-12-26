@@ -1,6 +1,6 @@
 {
-  "name": "Sony Audio Deck",
-  "description": "Auto-detecting battery popup and device monitor designed exclusively for all Sony wireless headphones and earbuds.",
+  "name": "Sony Buds",
+  "description": "HeyMelody-style auto-detecting battery popup and device monitor for all Sony wireless headphones and earbuds.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

@@ -1,53 +1,79 @@
 package com.example.ui.components
 
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.bluetooth.BatteryState
 import com.example.bluetooth.SonyFormFactor
 import com.example.data.BudsLiveState
 import com.example.data.ConnectionStatus
+import com.example.ui.theme.BatteryAmber
 import com.example.ui.theme.BatteryLowCoral
-import com.example.ui.theme.LocalAppDark
-import com.example.ui.theme.SonyChargingGreen
+import com.example.ui.theme.HeyEmeraldBright
+import com.example.ui.theme.JetBrainsMonoFontFamily
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+private enum class ComposeMotionKind {
+    LEFT_BUD,
+    RIGHT_BUD,
+    CASE,
+    OVER_EAR,
+}
 
 @Composable
 fun BatteryShowcaseCard(
@@ -57,372 +83,537 @@ fun BatteryShowcaseCard(
     onRefreshBattery: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val isDark = LocalAppDark.current
     val isConnected = liveState.connectionStatus == ConnectionStatus.CONNECTED
     val isConnecting = liveState.connectionStatus == ConnectionStatus.CONNECTING
     val detected = liveState.detectedDevice
-    val formFactor = detected?.formFactor ?: SonyFormFactor.TRUE_WIRELESS
-    val modelKey = detected?.modelCode ?: "XM4"
-    val bat = liveState.battery
+    val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.4f
 
-    val statusDotColor = when {
-        isConnected -> if (isDark) Color(0xFF66BB6A) else SonyChargingGreen
+    val infiniteTransition = rememberInfiniteTransition(label = "status_pulse")
+    val pulseAlpha by infiniteTransition.animateFloat(
+        initialValue = 0.4f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "pulse_alpha",
+    )
+
+    val statusColor = when {
+        isConnected -> HeyEmeraldBright
+        isConnecting -> BatteryAmber
         liveState.connectionStatus == ConnectionStatus.ERROR -> BatteryLowCoral
-        else -> if (isDark) Color(0xFFA1A1A6) else Color(0xFF6E6E73)
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
     val statusText = when {
-        isConnected -> stringResource(R.string.status_connected)
+        isConnected -> {
+            val formLabel = when (detected?.formFactor) {
+                SonyFormFactor.OVER_EAR -> "Chụp tai"
+                SonyFormFactor.NECKBAND -> "Vòng cổ"
+                SonyFormFactor.TRUE_WIRELESS -> "True Wireless"
+                null -> null
+            }
+            if (formLabel != null) "${stringResource(R.string.status_connected)} • $formLabel"
+            else stringResource(R.string.status_connected)
+        }
         isConnecting -> stringResource(R.string.status_connecting)
-        liveState.serviceRunning -> "Đang chờ"
-        else -> "Đang tắt"
+        liveState.serviceRunning -> stringResource(R.string.status_waiting)
+        else -> stringResource(R.string.status_service_off)
     }
 
-    val timeLabel = remember(bat.updatedAtMillis) {
-        if (bat.updatedAtMillis > 0L) {
-            SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(bat.updatedAtMillis))
-        } else {
-            null
-        }
-    }
-
-    val heroPrimary = if (isDark) Color.White else Color(0xFF111114)
-    val heroMuted = if (isDark) Color(0xFFA1A1A6) else Color(0xFF6E6E73)
-    val heroCardBg = if (isDark) Color(0xFF111114) else Color.White
-    val heroShape = RoundedCornerShape(28.dp)
-
-    val heroBorderBrush = remember(isDark) {
-        if (isDark) {
-            Brush.linearGradient(
-                listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.08f), Color.White.copy(alpha = 0.16f)),
-            )
-        } else {
-            Brush.linearGradient(
-                listOf(Color.Black.copy(alpha = 0.09f), Color.Black.copy(alpha = 0.04f), Color.Black.copy(alpha = 0.08f)),
-            )
-        }
-    }
-
-    Column(
+    LiquidGlassCard(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        cornerRadius = 32.dp,
+        contentPadding = 22.dp,
     ) {
-        val cardModifier = if (showProductImages) {
-            Modifier
-                .fillMaxWidth()
-                .shadow(
-                    elevation = if (isDark) 14.dp else 10.dp,
-                    shape = heroShape,
-                    ambientColor = Color.Black.copy(alpha = if (isDark) 0.45f else 0.08f),
-                    spotColor = Color.Black.copy(alpha = if (isDark) 0.45f else 0.10f),
-                )
-                .clip(heroShape)
-                .background(heroCardBg)
-                .border(width = 1.dp, brush = heroBorderBrush, shape = heroShape)
-        } else {
-            Modifier.fillMaxWidth()
-        }
-
-        val innerContent: @Composable () -> Unit = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .animateContentSize(
-                        animationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow),
-                    )
-                    .padding(horizontal = 20.dp, vertical = 22.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(
-                    text = detected?.displayName?.replace(Regex("""^Sony\s+""", RegexOption.IGNORE_CASE), "")
-                        ?: stringResource(R.string.device_model_name),
-                    style = MaterialTheme.typography.headlineSmall.copy(
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.4).sp,
-                    ),
-                    color = heroPrimary,
-                    textAlign = TextAlign.Center,
-                )
-
-                Spacer(modifier = Modifier.height(4.dp))
-
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    Text(
+                        text = detected?.displayName ?: stringResource(R.string.device_model_name),
+                        style = MaterialTheme.typography.headlineMedium.copy(
+                            fontSize = 23.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    if (detected != null) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                        ) {
+                            Text(
+                                text = detected.seriesTag,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(5.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
-                            .size(6.dp)
+                            .size(8.dp)
                             .clip(CircleShape)
-                            .background(statusDotColor),
+                            .background(
+                                statusColor.copy(
+                                    alpha = if (isConnected || isConnecting) pulseAlpha else 0.7f
+                                )
+                            ),
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = statusText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = heroMuted,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = statusColor,
                     )
                 }
+            }
 
-                Spacer(modifier = Modifier.height(14.dp))
-
-                if (formFactor == SonyFormFactor.TRUE_WIRELESS) {
-                    when {
-                        // Connected/connecting without RFCOMM data yet -> show clean waiting hint (no fake 2 buds)
-                        (isConnecting || isConnected) && !bat.hasAnyEarbudOrCase && !bat.isSingleFallbackOnly -> {
-                            Row(
-                                modifier = Modifier.padding(vertical = 18.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                    color = heroMuted,
-                                )
-                                Text(
-                                    text = "Đang đọc mức pin…",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = heroMuted,
-                                )
-                            }
-                        }
-
-                        // OS single-battery fallback when RFCOMM is busy -> show 1 unified device level
-                        bat.isSingleFallbackOnly -> {
-                            if (showProductImages) {
-                                FloatingProductImage(
-                                    animKey = "dash_${modelKey}_FALLBACK",
-                                    drawableRes = R.drawable.img_xm4_case,
-                                    contentDesc = stringResource(R.string.cd_charging_case),
-                                    height = 98.dp,
-                                    delayMs = 0L,
-                                    reversePhase = false,
-                                    isCase = true,
-                                    modifier = Modifier.size(98.dp),
-                                )
-                                Spacer(modifier = Modifier.height(12.dp))
-                            }
-                            MinimalBatteryColumn(
-                                label = "Tai nghe",
-                                level = bat.single,
-                                isCharging = bat.singleCharging,
-                                textColor = heroPrimary,
-                                mutedText = heroMuted,
-                            )
-                        }
-
-                        // Disconnected idle showcase OR real active slot(s) only!
-                        else -> {
-                            val showLeft = if (!bat.hasAnyData) true else bat.showLeftSlot
-                            val showCase = if (!bat.hasAnyData) true else bat.showCaseSlot
-                            val showRight = if (!bat.hasAnyData) true else bat.showRightSlot
-                            val activeCount = (if (showLeft) 1 else 0) + (if (showCase) 1 else 0) + (if (showRight) 1 else 0)
-
-                            if (showProductImages && activeCount > 0) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.Center,
-                                ) {
-                                    if (showLeft) {
-                                        FloatingProductImage(
-                                            animKey = "dash_${modelKey}_L",
-                                            drawableRes = R.drawable.img_xm4_left_bud,
-                                            contentDesc = stringResource(R.string.cd_left_bud),
-                                            height = if (activeCount == 1) 96.dp else 86.dp,
-                                            delayMs = 0L,
-                                            reversePhase = false,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                    }
-                                    if (showCase) {
-                                        FloatingProductImage(
-                                            animKey = "dash_${modelKey}_CASE",
-                                            drawableRes = R.drawable.img_xm4_case,
-                                            contentDesc = stringResource(R.string.cd_charging_case),
-                                            height = if (activeCount == 1) 104.dp else 100.dp,
-                                            delayMs = if (showLeft) 50L else 0L,
-                                            reversePhase = false,
-                                            isCase = true,
-                                            modifier = Modifier.weight(if (activeCount == 1) 1f else 1.18f),
-                                        )
-                                    }
-                                    if (showRight) {
-                                        val rDelay = (if (showLeft) 50L else 0L) + (if (showCase) 50L else 0L)
-                                        FloatingProductImage(
-                                            animKey = "dash_${modelKey}_R",
-                                            drawableRes = R.drawable.img_xm4_right_bud,
-                                            contentDesc = stringResource(R.string.cd_right_bud),
-                                            height = if (activeCount == 1) 96.dp else 86.dp,
-                                            delayMs = rDelay,
-                                            reversePhase = true,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                    }
-                                }
-                                Spacer(modifier = Modifier.height(14.dp))
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.Center,
-                            ) {
-                                if (showLeft) {
-                                    MinimalBatteryColumn(
-                                        label = "Trái",
-                                        level = bat.left,
-                                        isCharging = bat.leftCharging,
-                                        textColor = heroPrimary,
-                                        mutedText = heroMuted,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                                if (showCase) {
-                                    MinimalBatteryColumn(
-                                        label = "Hộp sạc",
-                                        level = bat.case,
-                                        isCharging = bat.caseCharging,
-                                        textColor = heroPrimary,
-                                        mutedText = heroMuted,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                                if (showRight) {
-                                    MinimalBatteryColumn(
-                                        label = "Phải",
-                                        level = bat.right,
-                                        isCharging = bat.rightCharging,
-                                        textColor = heroPrimary,
-                                        mutedText = heroMuted,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    if (showProductImages) {
-                        Box(
-                            modifier = Modifier.fillMaxWidth(),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            FloatingProductImage(
-                                animKey = "dash_${modelKey}_SINGLE",
-                                drawableRes = R.drawable.img_sony_over_ear,
-                                contentDesc = stringResource(R.string.cd_headphone),
-                                height = 134.dp,
-                                delayMs = 0L,
-                                reversePhase = false,
-                                modifier = Modifier.size(134.dp),
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(12.dp))
-                    }
-
-                    val level = bat.primarySingleLevel
-                    val charging = bat.primarySingleCharging
-                    val valid = level in 0..100
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = when {
-                                !valid -> "--"
-                                charging -> "⚡ $level%"
-                                else -> "$level%"
-                            },
-                            style = MaterialTheme.typography.headlineSmall.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 24.sp,
-                            ),
-                            color = if (valid && level <= 15) BatteryLowCoral else if (valid) heroPrimary else heroMuted,
-                        )
-                        Text(
-                            text = if (charging && valid) "Đang sạc" else "Pin",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = heroMuted,
-                        )
-                    }
+            if (liveState.battery.updatedAtMillis > 0L) {
+                val timeLabel = SimpleDateFormat("HH:mm", Locale.getDefault())
+                    .format(Date(liveState.battery.updatedAtMillis))
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                ) {
+                    Text(
+                        text = timeLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
                 }
             }
         }
 
-        if (showProductImages) {
-            Box(modifier = cardModifier) { innerContent() }
-        } else {
-            LiquidGlassCard(
-                modifier = cardModifier,
-                shape = heroShape,
-                isDark = isDark,
-            ) { innerContent() }
+        if (!liveState.statusDetail.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = liveState.statusDetail,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
+
+        Spacer(modifier = Modifier.height(22.dp))
+
+        BatteryDisplayForFormFactor(
+            formFactor = detected?.formFactor ?: SonyFormFactor.TRUE_WIRELESS,
+            battery = liveState.battery,
+            showProductImages = showProductImages,
+            isDarkCard = isDarkSurface,
+            animateFloat = true,
+        )
+
+        Spacer(modifier = Modifier.height(24.dp))
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            LiquidActionTile(
-                icon = Icons.Rounded.AutoAwesome,
-                title = "Xem thử",
-                subtitle = "Popup",
-                isDark = isDark,
+            LiquidGlassPillButton(
+                text = stringResource(R.string.action_preview_popup),
+                leadingIcon = Icons.Rounded.OpenInNew,
+                primary = true,
                 onClick = onPreviewPopup,
+                modifier = Modifier.weight(1f),
                 testTag = "preview_popup_button",
-                modifier = Modifier.weight(1f),
             )
-            LiquidActionTile(
-                icon = Icons.Rounded.Refresh,
-                title = "Làm mới",
-                subtitle = timeLabel ?: "Quét pin",
-                isDark = isDark,
-                onClick = onRefreshBattery,
-                testTag = "refresh_battery_button",
-                modifier = Modifier.weight(1f),
+
+            if (liveState.serviceRunning) {
+                Box(
+                    modifier = Modifier
+                        .size(50.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .testTag("refresh_battery_button")
+                        .clickable(onClick = onRefreshBattery),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = stringResource(R.string.action_refresh_battery),
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun BatteryDisplayForFormFactor(
+    formFactor: SonyFormFactor,
+    battery: BatteryState,
+    showProductImages: Boolean,
+    isDarkCard: Boolean,
+    modifier: Modifier = Modifier,
+    animateFloat: Boolean = true,
+) {
+    if (formFactor == SonyFormFactor.TRUE_WIRELESS) {
+        val hasLeft = battery.left in 0..100
+        val hasRight = battery.right in 0..100
+        when {
+            hasLeft && !hasRight -> {
+                Row(
+                    modifier = modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    BatteryUnitTile(
+                        label = stringResource(R.string.label_left_bud),
+                        level = battery.left,
+                        isCharging = battery.leftCharging,
+                        drawableRes = R.drawable.img_xm4_left_bud,
+                        imageDescription = stringResource(R.string.cd_left_bud),
+                        showProductImage = showProductImages,
+                        isDarkCard = isDarkCard,
+                        imageSize = 118.dp,
+                        motionKind = ComposeMotionKind.LEFT_BUD,
+                        animateFloat = animateFloat,
+                        modifier = Modifier.weight(1f),
+                    )
+                    BatteryUnitTile(
+                        label = stringResource(R.string.label_charging_case),
+                        level = battery.case,
+                        isCharging = battery.caseCharging,
+                        drawableRes = R.drawable.img_xm4_case,
+                        imageDescription = stringResource(R.string.cd_charging_case),
+                        showProductImage = showProductImages,
+                        isDarkCard = isDarkCard,
+                        imageSize = 132.dp,
+                        motionKind = ComposeMotionKind.CASE,
+                        animateFloat = animateFloat,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            hasRight && !hasLeft -> {
+                Row(
+                    modifier = modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    BatteryUnitTile(
+                        label = stringResource(R.string.label_charging_case),
+                        level = battery.case,
+                        isCharging = battery.caseCharging,
+                        drawableRes = R.drawable.img_xm4_case,
+                        imageDescription = stringResource(R.string.cd_charging_case),
+                        showProductImage = showProductImages,
+                        isDarkCard = isDarkCard,
+                        imageSize = 132.dp,
+                        motionKind = ComposeMotionKind.CASE,
+                        animateFloat = animateFloat,
+                        modifier = Modifier.weight(1f),
+                    )
+                    BatteryUnitTile(
+                        label = stringResource(R.string.label_right_bud),
+                        level = battery.right,
+                        isCharging = battery.rightCharging,
+                        drawableRes = R.drawable.img_xm4_right_bud,
+                        imageDescription = stringResource(R.string.cd_right_bud),
+                        showProductImage = showProductImages,
+                        isDarkCard = isDarkCard,
+                        imageSize = 118.dp,
+                        motionKind = ComposeMotionKind.RIGHT_BUD,
+                        animateFloat = animateFloat,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            else -> {
+                Row(
+                    modifier = modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    BatteryUnitTile(
+                        label = stringResource(R.string.label_left_bud),
+                        level = battery.left,
+                        isCharging = battery.leftCharging,
+                        drawableRes = R.drawable.img_xm4_left_bud,
+                        imageDescription = stringResource(R.string.cd_left_bud),
+                        showProductImage = showProductImages,
+                        isDarkCard = isDarkCard,
+                        imageSize = 108.dp,
+                        motionKind = ComposeMotionKind.LEFT_BUD,
+                        animateFloat = animateFloat,
+                        modifier = Modifier.weight(1f),
+                    )
+                    BatteryUnitTile(
+                        label = stringResource(R.string.label_charging_case),
+                        level = battery.case,
+                        isCharging = battery.caseCharging,
+                        drawableRes = R.drawable.img_xm4_case,
+                        imageDescription = stringResource(R.string.cd_charging_case),
+                        showProductImage = showProductImages,
+                        isDarkCard = isDarkCard,
+                        imageSize = 124.dp,
+                        motionKind = ComposeMotionKind.CASE,
+                        animateFloat = animateFloat,
+                        modifier = Modifier.weight(1f),
+                    )
+                    BatteryUnitTile(
+                        label = stringResource(R.string.label_right_bud),
+                        level = battery.right,
+                        isCharging = battery.rightCharging,
+                        drawableRes = R.drawable.img_xm4_right_bud,
+                        imageDescription = stringResource(R.string.cd_right_bud),
+                        showProductImage = showProductImages,
+                        isDarkCard = isDarkCard,
+                        imageSize = 108.dp,
+                        motionKind = ComposeMotionKind.RIGHT_BUD,
+                        animateFloat = animateFloat,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+    } else {
+        Box(
+            modifier = modifier.fillMaxWidth(),
+            contentAlignment = Alignment.Center,
+        ) {
+            val label = if (formFactor == SonyFormFactor.OVER_EAR) {
+                stringResource(R.string.label_headphone)
+            } else {
+                stringResource(R.string.label_neckband)
+            }
+            BatteryUnitTile(
+                label = label,
+                level = battery.primarySingleLevel,
+                isCharging = battery.primarySingleCharging,
+                drawableRes = R.drawable.img_sony_over_ear,
+                imageDescription = stringResource(R.string.cd_headphone),
+                showProductImage = showProductImages,
+                isDarkCard = isDarkCard,
+                imageSize = 168.dp,
+                motionKind = ComposeMotionKind.OVER_EAR,
+                animateFloat = animateFloat,
             )
         }
     }
 }
 
 @Composable
-private fun LiquidActionTile(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    isDark: Boolean,
-    onClick: () -> Unit,
-    testTag: String,
+private fun BatteryUnitTile(
+    label: String,
+    level: Int,
+    isCharging: Boolean,
+    drawableRes: Int,
+    imageDescription: String,
+    showProductImage: Boolean,
+    isDarkCard: Boolean,
+    motionKind: ComposeMotionKind,
     modifier: Modifier = Modifier,
+    imageSize: Dp = 108.dp,
+    animateFloat: Boolean = true,
 ) {
-    LiquidGlassCard(
-        modifier = modifier
-            .height(68.dp)
-            .testTag(testTag),
-        shape = RoundedCornerShape(22.dp),
-        isDark = isDark,
-        elevation = 8.dp,
-        onClick = onClick,
+    val valid = level in 0..100
+    val animatedFraction by animateFloatAsState(
+        targetValue = if (valid) (level / 100f).coerceIn(0f, 1f) else 0f,
+        animationSpec = tween(durationMillis = 560, easing = FastOutSlowInEasing),
+        label = "battery_fraction",
+    )
+
+    // Pop-in nhẹ khi chuyển model
+    var appeared by remember(drawableRes) { mutableStateOf(false) }
+    LaunchedEffect(drawableRes) { appeared = true }
+    val enterScale by animateFloatAsState(
+        targetValue = if (appeared) 1f else 0.78f,
+        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+        label = "enter_scale",
+    )
+
+    // Hoạt ảnh xoay 3D + nghiêng + lơ lửng kiểu AirPods
+    val showcase = rememberInfiniteTransition(label = "showcase_${motionKind.name}")
+    val bobY by showcase.animateFloat(
+        initialValue = 0f,
+        targetValue = if (animateFloat) -6.5f else 0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(
+                durationMillis = when (motionKind) {
+                    ComposeMotionKind.CASE -> 2900
+                    ComposeMotionKind.OVER_EAR -> 3100
+                    else -> 2500
+                },
+                easing = FastOutSlowInEasing,
+            ),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "bob_y",
+    )
+    val pulseScale by showcase.animateFloat(
+        initialValue = 1f,
+        targetValue = if (animateFloat) 1.045f else 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2800, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "pulse_scale",
+    )
+    val rotZ by showcase.animateFloat(
+        initialValue = when (motionKind) {
+            ComposeMotionKind.LEFT_BUD -> if (animateFloat) -3.5f else 0f
+            ComposeMotionKind.RIGHT_BUD -> if (animateFloat) 3.5f else 0f
+            else -> 0f
+        },
+        targetValue = when (motionKind) {
+            ComposeMotionKind.LEFT_BUD -> if (animateFloat) 4.5f else 0f
+            ComposeMotionKind.RIGHT_BUD -> if (animateFloat) -4.5f else 0f
+            else -> 0f
+        },
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2800, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "rot_z",
+    )
+    val rotY by showcase.animateFloat(
+        initialValue = when (motionKind) {
+            ComposeMotionKind.CASE -> if (animateFloat) -10f else 0f
+            ComposeMotionKind.OVER_EAR -> if (animateFloat) -13f else 0f
+            else -> 0f
+        },
+        targetValue = when (motionKind) {
+            ComposeMotionKind.CASE -> if (animateFloat) 10f else 0f
+            ComposeMotionKind.OVER_EAR -> if (animateFloat) 13f else 0f
+            else -> 0f
+        },
+        animationSpec = infiniteRepeatable(
+            animation = tween(
+                durationMillis = if (motionKind == ComposeMotionKind.CASE) 3600 else 3800,
+                easing = FastOutSlowInEasing,
+            ),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "rot_y",
+    )
+
+    val density = LocalDensity.current.density
+    val ringAccent = when {
+        !valid -> if (isDarkCard) Color.White.copy(alpha = 0.20f) else Color.Black.copy(alpha = 0.14f)
+        level <= 20 && !isCharging -> BatteryLowCoral
+        isDarkCard -> Color.White
+        else -> Color(0xFF09090B)
+    }
+    val trackColor = if (isDarkCard) Color.White.copy(alpha = 0.15f) else Color.Black.copy(alpha = 0.10f)
+    val primaryTextColor = if (isDarkCard) Color.White else Color(0xFF09090B)
+    val secondaryTextColor = if (isDarkCard) Color(0xFFA1A1AA) else Color(0xFF6E6E73)
+
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            SettingsSquircleIcon(icon = icon, tint = Color.Unspecified, size = 32.dp)
-            Spacer(modifier = Modifier.width(12.dp))
-            Column {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
+        if (showProductImage) {
+            Box(
+                modifier = Modifier.size(imageSize),
+                contentAlignment = Alignment.Center,
+            ) {
+                Image(
+                    painter = painterResource(id = drawableRes),
+                    contentDescription = imageDescription,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            translationY = bobY * density
+                            scaleX = enterScale * pulseScale
+                            scaleY = enterScale * pulseScale
+                            rotationZ = rotZ
+                            rotationY = rotY
+                            cameraDistance = 14f * density
+                        },
+                    contentScale = ContentScale.Fit,
                 )
+            }
+        } else {
+            val ringSize = if (imageSize >= 140.dp) 118.dp else 86.dp
+            Box(
+                modifier = Modifier.size(ringSize),
+                contentAlignment = Alignment.Center,
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val strokeWidth = 5.5.dp.toPx()
+                    drawArc(
+                        color = trackColor,
+                        startAngle = 0f,
+                        sweepAngle = 360f,
+                        useCenter = false,
+                        style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
+                    )
+                    if (valid) {
+                        drawArc(
+                            color = ringAccent,
+                            startAngle = -90f,
+                            sweepAngle = animatedFraction * 360f,
+                            useCenter = false,
+                            style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
+                        )
+                    }
+                }
                 Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    text = if (valid) "$level%" else "--",
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 20.sp,
+                    ),
+                    color = primaryTextColor,
                 )
             }
         }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Text(
+                text = if (valid) "$level%" else "--",
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 21.sp,
+                ),
+                color = when {
+                    !valid -> secondaryTextColor
+                    level <= 20 && !isCharging -> BatteryLowCoral
+                    else -> primaryTextColor
+                },
+            )
+            if (isCharging && valid) {
+                Icon(
+                    imageVector = Icons.Rounded.Bolt,
+                    contentDescription = stringResource(R.string.label_charging),
+                    tint = primaryTextColor,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(5.dp))
+
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.5.sp),
+            color = secondaryTextColor,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+        )
     }
 }

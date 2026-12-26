@@ -1,28 +1,28 @@
 package com.example.overlay
 
-import android.animation.Animator
-import android.animation.AnimatorListenerAdapter
 import android.animation.AnimatorSet
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
-import android.content.res.ColorStateList
+import android.content.res.Configuration
+import android.graphics.Canvas
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.RadialGradient
+import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.transition.ChangeBounds
-import android.transition.Fade
-import android.transition.TransitionManager
-import android.transition.TransitionSet
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.animation.AccelerateDecelerateInterpolator
-import android.view.animation.PathInterpolator
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.core.content.res.ResourcesCompat
 import com.example.R
@@ -30,13 +30,327 @@ import com.example.bluetooth.BatteryState
 import com.example.bluetooth.SonyDeviceInfo
 import com.example.bluetooth.SonyFormFactor
 import com.example.data.PopupSettings
+import com.example.data.PopupThemeMode
 import kotlin.math.abs
 
+enum class ProductMotionKind {
+    LEFT_BUD,
+    RIGHT_BUD,
+    CASE,
+    OVER_EAR,
+}
+
 /**
- * Compact floating rounded popup card:
- * - Rounded on all 4 corners, sits cleanly inside screen width and slightly above navigation bar.
- * - Shows ONLY active earbud(s) & case (never fakes 2 earbuds while loading or on OS fallback).
- * - Silky 60/120fps subtle 3D tilt-in + breathing float (no jarring 360° spin stutter).
+ * Thẻ hiển thị từng thành phần (Tai trái / Hộp sạc / Tai phải hoặc Tai nghe đơn)
+ * phong cách AirPods tối giản: bỏ thanh pin xanh, giữ ảnh 3D nổi với hoạt ảnh xoay nghiêng + bay bồng bềnh mượt mà.
+ */
+class FloatingProductUnitView(
+    context: Context,
+    labelText: String,
+    drawableRes: Int,
+    private val isDark: Boolean,
+    private val showProductImage: Boolean,
+    imageSizeDp: Int,
+    private val motionKind: ProductMotionKind,
+) : LinearLayout(context) {
+
+    private val d = resources.displayMetrics.density
+    private val visualContainer: FrameLayout
+    private val productImage: ImageView?
+    private val percentText: TextView
+    private val labelView: TextView
+    private val chargingIcon: TextView
+    private var idleAnimatorSet: AnimatorSet? = null
+    private var entranceStarted = false
+
+    init {
+        orientation = VERTICAL
+        gravity = Gravity.CENTER_HORIZONTAL
+        clipChildren = false
+        clipToPadding = false
+
+        val monoFont = runCatching { ResourcesCompat.getFont(context, R.font.jetbrains_mono) }.getOrNull()
+        val sansFont = runCatching { ResourcesCompat.getFont(context, R.font.plus_jakarta_sans) }.getOrNull()
+
+        val boxSize = if (showProductImage) {
+            (imageSizeDp * d).toInt()
+        } else {
+            ((if (imageSizeDp >= 140) 118 else 86) * d).toInt()
+        }
+
+        visualContainer = FrameLayout(context).apply {
+            clipChildren = false
+            clipToPadding = false
+        }
+
+        if (showProductImage) {
+            val img = ImageView(context).apply {
+                setImageResource(drawableRes)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                contentDescription = labelText
+                // Tăng cameraDistance để hiệu ứng xoay 3D rotationY sắc nét, không bị cắt mép
+                cameraDistance = 12000f * d
+            }
+            productImage = img
+            visualContainer.addView(
+                img,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                ),
+            )
+        } else {
+            productImage = null
+            val ringBadge = SimpleRingBadge(context, isDark)
+            visualContainer.addView(
+                ringBadge,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                ),
+            )
+        }
+
+        addView(
+            visualContainer,
+            LayoutParams(boxSize, boxSize).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+            },
+        )
+
+        val readoutRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, (14 * d).toInt(), 0, 0)
+        }
+
+        percentText = TextView(context).apply {
+            text = "--"
+            textSize = 21f
+            typeface = Typeface.create(monoFont ?: Typeface.DEFAULT_BOLD, Typeface.BOLD)
+            setTextColor(if (isDark) 0xFFFFFFFF.toInt() else 0xFF09090B.toInt())
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+        }
+
+        chargingIcon = TextView(context).apply {
+            text = "⚡"
+            textSize = 14f
+            setTextColor(if (isDark) 0xE6FFFFFF.toInt() else 0xFF1C1C1E.toInt())
+            visibility = View.GONE
+            setPadding((3 * d).toInt(), 0, 0, 0)
+        }
+
+        readoutRow.addView(percentText)
+        readoutRow.addView(chargingIcon)
+        addView(readoutRow)
+
+        labelView = TextView(context).apply {
+            text = labelText
+            textSize = 12.5f
+            typeface = Typeface.create(sansFont ?: Typeface.DEFAULT, Typeface.NORMAL)
+            setTextColor(if (isDark) 0xFFA1A1AA.toInt() else 0xFF6E6E73.toInt())
+            gravity = Gravity.CENTER
+            setPadding(0, (5 * d).toInt(), 0, 0)
+        }
+        addView(labelView)
+    }
+
+    fun playEntranceAndShowcase(delayMs: Long) {
+        if (entranceStarted) return
+        entranceStarted = true
+        val target = productImage ?: visualContainer
+
+        // Hoạt ảnh xuất hiện kiểu AirPods: bật lên từ dưới + phóng nhẹ + xoay 3D vào vị trí
+        val startRotY = when (motionKind) {
+            ProductMotionKind.LEFT_BUD -> -20f
+            ProductMotionKind.RIGHT_BUD -> 20f
+            ProductMotionKind.CASE -> -18f
+            ProductMotionKind.OVER_EAR -> -22f
+        }
+        target.scaleX = 0.72f
+        target.scaleY = 0.72f
+        target.translationY = 24f * d
+        target.rotationY = startRotY
+        target.alpha = 0f
+
+        target.animate()
+            .scaleX(1f)
+            .scaleY(1f)
+            .translationY(0f)
+            .rotationY(0f)
+            .alpha(1f)
+            .setStartDelay(delayMs)
+            .setDuration(520L)
+            .setInterpolator(OvershootInterpolator(1.1f))
+            .start()
+
+        // Khởi chạy hoạt ảnh lơ lửng + nghiêng/xoay 3D liên tục ngay sau khi xuất hiện
+        postDelayed({ startContinuousShowcase() }, delayMs + 420L)
+    }
+
+    private fun startContinuousShowcase() {
+        val target = productImage ?: return
+        if (!isAttachedToWindow) return
+        idleAnimatorSet?.cancel()
+
+        val floatY = ObjectAnimator.ofFloat(target, View.TRANSLATION_Y, 0f, -6.5f * d, 0f).apply {
+            duration = when (motionKind) {
+                ProductMotionKind.CASE -> 2900L
+                ProductMotionKind.OVER_EAR -> 3100L
+                else -> 2500L
+            }
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = AccelerateDecelerateInterpolator()
+        }
+
+        val scaleX = ObjectAnimator.ofFloat(target, View.SCALE_X, 1f, 1.045f, 1f).apply {
+            duration = 2800L
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = AccelerateDecelerateInterpolator()
+        }
+        val scaleY = ObjectAnimator.ofFloat(target, View.SCALE_Y, 1f, 1.045f, 1f).apply {
+            duration = 2800L
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = AccelerateDecelerateInterpolator()
+        }
+
+        val rotAnim = when (motionKind) {
+            ProductMotionKind.LEFT_BUD -> ObjectAnimator.ofFloat(target, View.ROTATION, -3.5f, 4.5f, -3.5f).apply {
+                duration = 2800L
+                repeatCount = ValueAnimator.INFINITE
+                interpolator = AccelerateDecelerateInterpolator()
+            }
+            ProductMotionKind.RIGHT_BUD -> ObjectAnimator.ofFloat(target, View.ROTATION, 3.5f, -4.5f, 3.5f).apply {
+                duration = 2800L
+                repeatCount = ValueAnimator.INFINITE
+                interpolator = AccelerateDecelerateInterpolator()
+            }
+            ProductMotionKind.CASE -> ObjectAnimator.ofFloat(target, View.ROTATION_Y, -10f, 10f, -10f).apply {
+                duration = 3600L
+                repeatCount = ValueAnimator.INFINITE
+                interpolator = AccelerateDecelerateInterpolator()
+            }
+            ProductMotionKind.OVER_EAR -> ObjectAnimator.ofFloat(target, View.ROTATION_Y, -13f, 13f, -13f).apply {
+                duration = 3800L
+                repeatCount = ValueAnimator.INFINITE
+                interpolator = AccelerateDecelerateInterpolator()
+            }
+        }
+
+        idleAnimatorSet = AnimatorSet().apply {
+            playTogether(floatY, scaleX, scaleY, rotAnim)
+            start()
+        }
+    }
+
+    fun stopAnimations() {
+        idleAnimatorSet?.cancel()
+        idleAnimatorSet = null
+        productImage?.animate()?.cancel()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (entranceStarted && idleAnimatorSet == null) {
+            startContinuousShowcase()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        stopAnimations()
+        super.onDetachedFromWindow()
+    }
+
+    fun setLevel(level: Int, charging: Boolean) {
+        val valid = level in 0..100
+        percentText.text = if (valid) "$level%" else "--"
+        percentText.setTextColor(
+            when {
+                !valid -> if (isDark) 0xFF6E6E77.toInt() else 0xFF9CA3AF.toInt()
+                level <= 20 && !charging -> 0xFFFF453A.toInt()
+                else -> if (isDark) 0xFFFFFFFF.toInt() else 0xFF09090B.toInt()
+            }
+        )
+        chargingIcon.visibility = if (charging && valid) View.VISIBLE else View.GONE
+
+        val ring = visualContainer.getChildAt(0) as? SimpleRingBadge
+        ring?.setLevel(level, charging)
+    }
+
+    private class SimpleRingBadge(
+        context: Context,
+        private val isDark: Boolean,
+    ) : View(context) {
+        private val d = resources.displayMetrics.density
+        private var animatedLevel = 0f
+        private var targetLevel = -1
+        private var isCharging = false
+        private var animator: ValueAnimator? = null
+
+        private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 5.5f * d
+            color = if (isDark) 0x26FFFFFF else 0x1609090B
+        }
+        private val arcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 5.5f * d
+            strokeCap = Paint.Cap.ROUND
+        }
+        private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (isDark) 0xFFFFFFFF.toInt() else 0xFF09090B.toInt()
+            textSize = 20f * d
+            typeface = Typeface.DEFAULT_BOLD
+            textAlign = Paint.Align.CENTER
+        }
+        private val rect = RectF()
+
+        fun setLevel(level: Int, charging: Boolean) {
+            isCharging = charging
+            if (level == targetLevel) {
+                invalidate()
+                return
+            }
+            val start = animatedLevel
+            targetLevel = level
+            val end = level.coerceIn(0, 100).toFloat()
+            animator?.cancel()
+            animator = ValueAnimator.ofFloat(start, end).apply {
+                duration = 560L
+                interpolator = DecelerateInterpolator()
+                addUpdateListener {
+                    animatedLevel = it.animatedValue as Float
+                    invalidate()
+                }
+                start()
+            }
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val pad = 6f * d
+            rect.set(pad, pad, width - pad, height - pad)
+            canvas.drawArc(rect, 0f, 360f, false, trackPaint)
+            if (targetLevel in 0..100) {
+                arcPaint.color = when {
+                    !isCharging && targetLevel <= 20 -> 0xFFFF453A.toInt()
+                    isDark -> 0xFFFFFFFF.toInt()
+                    else -> 0xFF09090B.toInt()
+                }
+                canvas.drawArc(rect, -90f, 360f * (animatedLevel / 100f), false, arcPaint)
+            }
+            val txt = if (targetLevel in 0..100) "${animatedLevel.toInt()}%" else "--"
+            val y = height / 2f - (textPaint.descent() + textPaint.ascent()) / 2f
+            canvas.drawText(txt, width / 2f, y, textPaint)
+        }
+    }
+}
+
+/**
+ * Thẻ Popup nổi phong cách Liquid Glass + AirPods (chiều cao 320dp, bo góc 34dp):
+ * - Bỏ hoàn toàn thanh pin xanh & chữ "Đã kết nối".
+ * - Ảnh 3D tai nghe / hộp sạc nền trong suốt với hoạt ảnh xoay nghiêng + bay bồng bềnh mượt mà.
  */
 @SuppressLint("ViewConstructor")
 class HeyMelodyPopupView(
@@ -44,569 +358,392 @@ class HeyMelodyPopupView(
     private var deviceInfo: SonyDeviceInfo,
     private val isPreview: Boolean,
     private val settings: PopupSettings,
-    initialDark: Boolean,
     private val onDismissClick: () -> Unit,
-    @Suppress("UNUSED_PARAMETER") private val onOpenAppClick: () -> Unit,
+    private val onOpenAppClick: () -> Unit,
     private val onInteraction: () -> Unit,
-    private val onInteractionEnd: () -> Unit = {},
 ) : LinearLayout(context) {
 
     private val d = resources.displayMetrics.density
-    private val sansFont = runCatching { ResourcesCompat.getFont(context, R.font.plus_jakarta_sans) }.getOrNull()
+    val isDark: Boolean = when (settings.themeMode) {
+        PopupThemeMode.DARK_OBSIDIAN -> true
+        PopupThemeMode.LIGHT_CERAMIC -> false
+        PopupThemeMode.FOLLOW_SYSTEM ->
+            (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+    }
 
-    private var isDarkTheme: Boolean = initialDark
-    private var sheetColor: Int = 0
-    private var strokeColor: Int = 0
-    private var handleColor: Int = 0
-    private var primaryText: Int = 0
-    private var mutedText: Int = 0
-    private var lowBatteryText: Int = 0
+    private val cornerRadiusPx = 34f * d
+    private val cardRect = RectF()
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.25f * d
+    }
 
-    private val handleView: View
     private val titleView: TextView
     private val bodyContainer: LinearLayout
-    private val runningAnimators = mutableListOf<Animator>()
-
-    private var leftPct: TextView? = null
-    private var casePct: TextView? = null
-    private var rightPct: TextView? = null
-    private var leftLabel: TextView? = null
-    private var caseLabel: TextView? = null
-    private var rightLabel: TextView? = null
-    private var singlePct: TextView? = null
-    private var singleSub: TextView? = null
-    private var loadingSpinner: ProgressBar? = null
-    private var loadingHint: TextView? = null
-    private var lastBattery: BatteryState = BatteryState()
-    private var currentSlotMask: Int = Int.MIN_VALUE
-    private var lastFormFactor: SonyFormFactor = deviceInfo.formFactor
-
+    private var leftUnit: FloatingProductUnitView? = null
+    private var caseUnit: FloatingProductUnitView? = null
+    private var rightUnit: FloatingProductUnitView? = null
+    private var singleUnit: FloatingProductUnitView? = null
+    private var currentLayoutSignature: String = ""
     private var dragStartY = 0f
 
     init {
         orientation = VERTICAL
+        setWillNotDraw(false)
         minimumHeight = (320 * d).toInt()
-        setPadding((20 * d).toInt(), (12 * d).toInt(), (20 * d).toInt(), (26 * d).toInt())
-
-        resolvePalette(isDarkTheme)
-
-        background = GradientDrawable().apply {
-            setColor(sheetColor)
-            cornerRadius = 32f * d
-            setStroke((1 * d).toInt().coerceAtLeast(1), strokeColor)
-        }
-        elevation = 18 * d
-        clipToOutline = true
         clipChildren = false
+        clipToPadding = false
+        setPadding((20 * d).toInt(), (12 * d).toInt(), (20 * d).toInt(), (24 * d).toInt())
+        elevation = 28f * d
 
-        // Subtle drag handle
-        handleView = View(context).apply {
+        val sansFont = runCatching { ResourcesCompat.getFont(context, R.font.plus_jakarta_sans) }.getOrNull()
+
+        val handle = View(context).apply {
             background = GradientDrawable().apply {
-                setColor(handleColor)
-                cornerRadius = 2f * d
+                setColor(if (isDark) 0x3DFFFFFF else 0x2609090B)
+                cornerRadius = 4f * d
             }
         }
         addView(
-            handleView,
+            handle,
             LayoutParams((36 * d).toInt(), (4 * d).toInt()).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
-                bottomMargin = (20 * d).toInt()
+                bottomMargin = (10 * d).toInt()
             },
         )
 
-        // Clean centered model title (no status subtitle — matches AirPods look)
+        val header = FrameLayout(context).apply {
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = (18 * d).toInt()
+            }
+        }
+
         titleView = TextView(context).apply {
-            text = cleanModelLabel(deviceInfo)
+            text = deviceInfo.displayName
             textSize = 24f
-            letterSpacing = -0.025f
             typeface = Typeface.create(sansFont ?: Typeface.DEFAULT_BOLD, Typeface.BOLD)
-            setTextColor(primaryText)
+            setTextColor(if (isDark) 0xFFFFFFFF.toInt() else 0xFF09090B.toInt())
             gravity = Gravity.CENTER
             maxLines = 1
         }
-        addView(titleView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        header.addView(
+            titleView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                gravity = Gravity.CENTER
+                leftMargin = (46 * d).toInt()
+                rightMargin = (46 * d).toInt()
+                topMargin = (2 * d).toInt()
+            },
+        )
+
+        val closeVisualSize = (32 * d).toInt()
+        val closeTouchSize = (48 * d).toInt()
+        val closeWrapper = FrameLayout(context).apply {
+            contentDescription = context.getString(R.string.cd_close_popup)
+            setOnClickListener {
+                onInteraction()
+                onDismissClick()
+            }
+        }
+        val closeBadge = TextView(context).apply {
+            text = "✕"
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTextColor(if (isDark) 0xE6FFFFFF.toInt() else 0xFF1C1C1E.toInt())
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(if (isDark) 0x26FFFFFF else 0x1209090B)
+                setStroke((0.8f * d).toInt(), if (isDark) 0x33FFFFFF else 0x14000000)
+            }
+        }
+        closeWrapper.addView(
+            closeBadge,
+            FrameLayout.LayoutParams(closeVisualSize, closeVisualSize, Gravity.CENTER),
+        )
+        header.addView(
+            closeWrapper,
+            FrameLayout.LayoutParams(closeTouchSize, closeTouchSize, Gravity.END or Gravity.CENTER_VERTICAL),
+        )
+        addView(header)
 
         bodyContainer = LinearLayout(context).apply {
-            orientation = VERTICAL
-            gravity = Gravity.CENTER
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM
             minimumHeight = (218 * d).toInt()
             clipChildren = false
+            clipToPadding = false
+            setPadding(0, (6 * d).toInt(), 0, (4 * d).toInt())
         }
-        addView(
-            bodyContainer,
-            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = (14 * d).toInt()
+        addView(bodyContainer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
+        setOnClickListener {
+            if (!isPreview) {
+                onInteraction()
+                onOpenAppClick()
+            }
+        }
+
+        rebuildLayoutFor(deviceInfo.formFactor, BatteryState())
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w <= 0 || h <= 0) return
+
+        fillPaint.shader = if (isDark) {
+            LinearGradient(
+                0f, 0f, 0f, h.toFloat(),
+                intArrayOf(0xF01C1C23.toInt(), 0xF5111115.toInt(), 0xFA0B0B0E.toInt()),
+                floatArrayOf(0f, 0.55f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+        } else {
+            LinearGradient(
+                0f, 0f, 0f, h.toFloat(),
+                intArrayOf(0xFAFFFFFF.toInt(), 0xF5FBFBFD.toInt(), 0xF2EFF1F6.toInt()),
+                floatArrayOf(0f, 0.55f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+        }
+
+        glowPaint.shader = RadialGradient(
+            w * 0.5f, 0f, w * 0.72f,
+            if (isDark) intArrayOf(0x28FFFFFF, 0x00FFFFFF) else intArrayOf(0xFFFFFFFF.toInt(), 0x00FFFFFF),
+            null,
+            Shader.TileMode.CLAMP,
+        )
+
+        borderPaint.shader = LinearGradient(
+            0f, 0f, 0f, h.toFloat(),
+            if (isDark) {
+                intArrayOf(0x52FFFFFF, 0x1AFFFFFF, 0x0CFFFFFF)
+            } else {
+                intArrayOf(0xFFFFFFFF.toInt(), 0x18000000, 0x22000000)
             },
+            floatArrayOf(0f, 0.45f, 1f),
+            Shader.TileMode.CLAMP,
         )
     }
 
-    private fun resolvePalette(dark: Boolean) {
-        if (dark) {
-            sheetColor = 0xFF111114.toInt()
-            strokeColor = 0x28FFFFFF
-            handleColor = 0x38FFFFFF
-            primaryText = 0xFFFFFFFF.toInt()
-            mutedText = 0xFFA1A1A6.toInt()
-            lowBatteryText = 0xFFFF6B6B.toInt()
-        } else {
-            sheetColor = 0xFFFFFFFF.toInt()
-            strokeColor = 0x16000000
-            handleColor = 0x22111114
-            primaryText = 0xFF111114.toInt()
-            mutedText = 0xFF6E6E73.toInt()
-            lowBatteryText = 0xFFD93025.toInt()
+    override fun onDraw(canvas: Canvas) {
+        val inset = borderPaint.strokeWidth / 2f
+        cardRect.set(inset, inset, width - inset, height - inset)
+        canvas.drawRoundRect(cardRect, cornerRadiusPx, cornerRadiusPx, fillPaint)
+        canvas.drawRoundRect(cardRect, cornerRadiusPx, cornerRadiusPx, glowPaint)
+        canvas.drawRoundRect(cardRect, cornerRadiusPx, cornerRadiusPx, borderPaint)
+        super.onDraw(canvas)
+    }
+
+    private fun resolveLayoutSignature(formFactor: SonyFormFactor, battery: BatteryState): String {
+        if (formFactor != SonyFormFactor.TRUE_WIRELESS) return formFactor.name
+        val hasL = battery.left in 0..100
+        val hasR = battery.right in 0..100
+        return when {
+            hasL && !hasR -> "TWS_LEFT_CASE"
+            hasR && !hasL -> "TWS_CASE_RIGHT"
+            else -> "TWS_ALL"
         }
     }
 
-    fun applyTheme(isDark: Boolean) {
-        if (isDarkTheme == isDark) return
-        isDarkTheme = isDark
-        resolvePalette(isDark)
-
-        (background as? GradientDrawable)?.apply {
-            setColor(sheetColor)
-            setStroke((1 * d).toInt().coerceAtLeast(1), strokeColor)
-        }
-        (handleView.background as? GradientDrawable)?.setColor(handleColor)
-        titleView.setTextColor(primaryText)
-        leftLabel?.setTextColor(mutedText)
-        caseLabel?.setTextColor(mutedText)
-        rightLabel?.setTextColor(mutedText)
-        singleSub?.setTextColor(mutedText)
-        loadingHint?.setTextColor(mutedText)
-        loadingSpinner?.indeterminateTintList = ColorStateList.valueOf(mutedText)
-
-        // Re-apply battery value text colors cleanly
-        if (deviceInfo.formFactor == SonyFormFactor.TRUE_WIRELESS) {
-            if (lastBattery.isSingleFallbackOnly) {
-                formatBatteryText(singlePct, lastBattery.single, lastBattery.singleCharging)
-            } else {
-                formatBatteryText(leftPct, lastBattery.left, lastBattery.leftCharging)
-                formatBatteryText(casePct, lastBattery.case, lastBattery.caseCharging)
-                formatBatteryText(rightPct, lastBattery.right, lastBattery.rightCharging)
-            }
-        } else {
-            formatBatteryText(singlePct, lastBattery.primarySingleLevel, lastBattery.primarySingleCharging)
-        }
+    private fun stopUnitAnimations() {
+        leftUnit?.stopAnimations()
+        caseUnit?.stopAnimations()
+        rightUnit?.stopAnimations()
+        singleUnit?.stopAnimations()
     }
 
-    private fun clearAnimators() {
-        runningAnimators.forEach { it.cancel() }
-        runningAnimators.clear()
-    }
+    private fun rebuildLayoutFor(formFactor: SonyFormFactor, battery: BatteryState) {
+        val signature = resolveLayoutSignature(formFactor, battery)
+        if (signature == currentLayoutSignature) return
+        currentLayoutSignature = signature
 
-    override fun onDetachedFromWindow() {
-        clearAnimators()
-        super.onDetachedFromWindow()
-    }
-
-    private fun cleanModelLabel(info: SonyDeviceInfo): String {
-        val trimmed = info.displayName.replace(Regex("""^Sony\s+""", RegexOption.IGNORE_CASE), "").trim()
-        return trimmed.ifEmpty { info.modelCode }
-    }
-
-    private fun makeFloatingProductView(
-        drawableRes: Int,
-        sizeDp: Int,
-        delayMs: Long,
-        reversePhase: Boolean,
-        isCase: Boolean = false,
-    ): ImageView {
-        val img = ImageView(context).apply {
-            setImageResource(drawableRes)
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            contentDescription = null
-            cameraDistance = 18f * d * sizeDp
-            // Frame-1 visible with subtle tilt-in (no stuttery alpha=0 / 360° spin!)
-            alpha = 0.88f
-            scaleX = 0.94f
-            scaleY = 0.94f
-            translationY = 6f * d
-            rotationY = if (reversePhase) 18f else -18f
-        }
-
-        val easeOut = PathInterpolator(0.18f, 1f, 0.3f, 1f)
-        val entrance = AnimatorSet().apply {
-            startDelay = delayMs
-            playTogether(
-                ObjectAnimator.ofFloat(img, View.ALPHA, 0.88f, 1f).setDuration(220L),
-                ObjectAnimator.ofFloat(img, View.SCALE_X, 0.94f, 1f).apply {
-                    duration = 320L
-                    interpolator = easeOut
-                },
-                ObjectAnimator.ofFloat(img, View.SCALE_Y, 0.94f, 1f).apply {
-                    duration = 320L
-                    interpolator = easeOut
-                },
-                ObjectAnimator.ofFloat(img, View.TRANSLATION_Y, 6f * d, 0f).apply {
-                    duration = 320L
-                    interpolator = easeOut
-                },
-                ObjectAnimator.ofFloat(img, View.ROTATION_Y, if (reversePhase) 18f else -18f, 0f).apply {
-                    duration = 420L
-                    interpolator = easeOut
-                },
-            )
-            addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: Animator) {
-                    if (!isAttachedToWindow) return
-                    val swayAmp = if (isCase) 7f else 10f
-                    val fromY = if (reversePhase) swayAmp else -swayAmp
-                    val swayY = ObjectAnimator.ofFloat(img, View.ROTATION_Y, fromY, -fromY).apply {
-                        duration = if (isCase) 3600L else 3200L
-                        repeatCount = ValueAnimator.INFINITE
-                        repeatMode = ValueAnimator.REVERSE
-                        interpolator = AccelerateDecelerateInterpolator()
-                        start()
-                    }
-                    val floatAmp = if (isCase) 2f * d else 3f * d
-                    val floatY = ObjectAnimator.ofFloat(img, View.TRANSLATION_Y, -floatAmp, floatAmp).apply {
-                        duration = if (isCase) 2700L else 2300L
-                        repeatCount = ValueAnimator.INFINITE
-                        repeatMode = ValueAnimator.REVERSE
-                        interpolator = AccelerateDecelerateInterpolator()
-                        start()
-                    }
-                    runningAnimators.add(swayY)
-                    runningAnimators.add(floatY)
-                }
-            })
-            start()
-        }
-        runningAnimators.add(entrance)
-        return img
-    }
-
-    private fun rebuildLayout(formFactor: SonyFormFactor, battery: BatteryState, animateTransition: Boolean) {
-        if (animateTransition && isAttachedToWindow) {
-            val transition = TransitionSet().apply {
-                ordering = TransitionSet.ORDERING_TOGETHER
-                addTransition(ChangeBounds())
-                addTransition(Fade(Fade.IN or Fade.OUT))
-                duration = 200L
-                interpolator = PathInterpolator(0.2f, 1f, 0.35f, 1f)
-            }
-            TransitionManager.beginDelayedTransition(this, transition)
-        }
-
-        clearAnimators()
+        stopUnitAnimations()
         bodyContainer.removeAllViews()
-        leftPct = null; casePct = null; rightPct = null
-        leftLabel = null; caseLabel = null; rightLabel = null
-        singlePct = null; singleSub = null
-        loadingSpinner = null; loadingHint = null
-        lastFormFactor = formFactor
+        leftUnit = null
+        caseUnit = null
+        rightUnit = null
+        singleUnit = null
 
-        if (formFactor == SonyFormFactor.TRUE_WIRELESS) {
-            currentSlotMask = battery.slotMask
-
-            when {
-                // While waiting for real RFCOMM battery, show clean compact loading state (never fake 2 earbuds)
-                !battery.hasAnyEarbudOrCase && battery.single !in 0..100 -> {
-                    buildLoadingRow()
-                }
-                // OS single-battery fallback when RFCOMM is occupied by Sound Connect
-                battery.isSingleFallbackOnly -> {
-                    buildSingleFallbackLayout(battery)
-                }
-                // Real True Wireless L / Case / R reading — show ONLY active slot(s)!
-                else -> {
-                    val showLeft = battery.showLeftSlot
-                    val showCase = battery.showCaseSlot
-                    val showRight = battery.showRightSlot
-                    val activeCount = (if (showLeft) 1 else 0) + (if (showCase) 1 else 0) + (if (showRight) 1 else 0)
-
-                    if (settings.showProductImages && activeCount > 0) {
-                        val heroRow = LinearLayout(context).apply {
-                            orientation = HORIZONTAL
-                            gravity = Gravity.CENTER
-                            clipChildren = false
-                        }
-                        val budHeight = if (activeCount == 1) (136 * d).toInt() else (112 * d).toInt()
-                        val caseHeight = if (activeCount == 1) (142 * d).toInt() else (126 * d).toInt()
-                        if (showLeft) {
-                            val lImg = makeFloatingProductView(R.drawable.img_xm4_left_bud, 112, 0L, reversePhase = false, isCase = false)
-                            heroRow.addView(lImg, LayoutParams(0, budHeight, 1f))
-                        }
-                        if (showCase) {
-                            val cImg = makeFloatingProductView(R.drawable.img_xm4_case, 126, if (showLeft) 45L else 0L, reversePhase = false, isCase = true)
-                            heroRow.addView(cImg, LayoutParams(0, caseHeight, if (activeCount == 1) 1f else 1.18f))
-                        }
-                        if (showRight) {
-                            val rDelay = (if (showLeft) 45L else 0L) + (if (showCase) 45L else 0L)
-                            val rImg = makeFloatingProductView(R.drawable.img_xm4_right_bud, 112, rDelay, reversePhase = true, isCase = false)
-                            heroRow.addView(rImg, LayoutParams(0, budHeight, 1f))
-                        }
-                        bodyContainer.addView(
-                            heroRow,
-                            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                                bottomMargin = (20 * d).toInt()
-                            },
-                        )
-                    }
-
-                    val batteryRow = LinearLayout(context).apply {
-                        orientation = HORIZONTAL
-                        gravity = Gravity.CENTER
-                    }
-                    if (showLeft) {
-                        val (lCol, lVal, lLbl) = buildMinimalBatteryColumn("Trái")
-                        leftPct = lVal
-                        leftLabel = lLbl
-                        batteryRow.addView(lCol, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-                    }
-                    if (showCase) {
-                        val (cCol, cVal, cLbl) = buildMinimalBatteryColumn("Hộp sạc")
-                        casePct = cVal
-                        caseLabel = cLbl
-                        batteryRow.addView(cCol, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-                    }
-                    if (showRight) {
-                        val (rCol, rVal, rLbl) = buildMinimalBatteryColumn("Phải")
-                        rightPct = rVal
-                        rightLabel = rLbl
-                        batteryRow.addView(rCol, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-                    }
-                    bodyContainer.addView(batteryRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-                }
-            }
-        } else {
-            currentSlotMask = -1
-            if (settings.showProductImages) {
-                val heroWrap = FrameLayout(context).apply { clipChildren = false }
-                val singleImg = makeFloatingProductView(R.drawable.img_sony_over_ear, 158, 0L, reversePhase = false, isCase = false)
-                heroWrap.addView(
-                    singleImg,
-                    FrameLayout.LayoutParams((158 * d).toInt(), (158 * d).toInt(), Gravity.CENTER),
+        when (signature) {
+            "TWS_LEFT_CASE" -> {
+                val l = FloatingProductUnitView(
+                    context,
+                    context.getString(R.string.label_left_bud),
+                    R.drawable.img_xm4_left_bud,
+                    isDark,
+                    settings.showProductImages,
+                    imageSizeDp = 118,
+                    motionKind = ProductMotionKind.LEFT_BUD,
                 )
-                bodyContainer.addView(
-                    heroWrap,
-                    LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                        bottomMargin = (18 * d).toInt()
-                    },
+                val c = FloatingProductUnitView(
+                    context,
+                    context.getString(R.string.label_charging_case),
+                    R.drawable.img_xm4_case,
+                    isDark,
+                    settings.showProductImages,
+                    imageSizeDp = 132,
+                    motionKind = ProductMotionKind.CASE,
                 )
+                leftUnit = l
+                caseUnit = c
+                bodyContainer.addView(l, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+                bodyContainer.addView(c, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+                l.playEntranceAndShowcase(40L)
+                c.playEntranceAndShowcase(110L)
             }
-            addSingleBatteryColumn(
-                labelText = if (formFactor == SonyFormFactor.OVER_EAR) {
+            "TWS_CASE_RIGHT" -> {
+                val c = FloatingProductUnitView(
+                    context,
+                    context.getString(R.string.label_charging_case),
+                    R.drawable.img_xm4_case,
+                    isDark,
+                    settings.showProductImages,
+                    imageSizeDp = 132,
+                    motionKind = ProductMotionKind.CASE,
+                )
+                val r = FloatingProductUnitView(
+                    context,
+                    context.getString(R.string.label_right_bud),
+                    R.drawable.img_xm4_right_bud,
+                    isDark,
+                    settings.showProductImages,
+                    imageSizeDp = 118,
+                    motionKind = ProductMotionKind.RIGHT_BUD,
+                )
+                caseUnit = c
+                rightUnit = r
+                bodyContainer.addView(c, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+                bodyContainer.addView(r, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+                c.playEntranceAndShowcase(40L)
+                r.playEntranceAndShowcase(110L)
+            }
+            "TWS_ALL" -> {
+                val l = FloatingProductUnitView(
+                    context,
+                    context.getString(R.string.label_left_bud),
+                    R.drawable.img_xm4_left_bud,
+                    isDark,
+                    settings.showProductImages,
+                    imageSizeDp = 108,
+                    motionKind = ProductMotionKind.LEFT_BUD,
+                )
+                val c = FloatingProductUnitView(
+                    context,
+                    context.getString(R.string.label_charging_case),
+                    R.drawable.img_xm4_case,
+                    isDark,
+                    settings.showProductImages,
+                    imageSizeDp = 124,
+                    motionKind = ProductMotionKind.CASE,
+                )
+                val r = FloatingProductUnitView(
+                    context,
+                    context.getString(R.string.label_right_bud),
+                    R.drawable.img_xm4_right_bud,
+                    isDark,
+                    settings.showProductImages,
+                    imageSizeDp = 108,
+                    motionKind = ProductMotionKind.RIGHT_BUD,
+                )
+                leftUnit = l
+                caseUnit = c
+                rightUnit = r
+                bodyContainer.addView(l, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+                bodyContainer.addView(c, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+                bodyContainer.addView(r, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+                l.playEntranceAndShowcase(30L)
+                c.playEntranceAndShowcase(95L)
+                r.playEntranceAndShowcase(160L)
+            }
+            else -> {
+                val label = if (formFactor == SonyFormFactor.OVER_EAR) {
                     context.getString(R.string.label_headphone)
                 } else {
                     context.getString(R.string.label_neckband)
-                },
-            )
+                }
+                val s = FloatingProductUnitView(
+                    context,
+                    label,
+                    R.drawable.img_sony_over_ear,
+                    isDark,
+                    settings.showProductImages,
+                    imageSizeDp = 168,
+                    motionKind = ProductMotionKind.OVER_EAR,
+                )
+                singleUnit = s
+                bodyContainer.addView(
+                    s,
+                    LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT),
+                )
+                s.playEntranceAndShowcase(40L)
+            }
         }
-    }
-
-    private fun buildLoadingRow() {
-        val wrap = LinearLayout(context).apply {
-            orientation = VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(0, (12 * d).toInt(), 0, (10 * d).toInt())
-        }
-        val spinner = ProgressBar(context, null, android.R.attr.progressBarStyleSmall).apply {
-            isIndeterminate = true
-            indeterminateTintList = ColorStateList.valueOf(mutedText)
-        }
-        val hint = TextView(context).apply {
-            text = "Đang đọc mức pin…"
-            textSize = 13.5f
-            typeface = Typeface.create(sansFont ?: Typeface.DEFAULT, Typeface.NORMAL)
-            setTextColor(mutedText)
-            gravity = Gravity.CENTER
-        }
-        loadingSpinner = spinner
-        loadingHint = hint
-        wrap.addView(spinner, LayoutParams((22 * d).toInt(), (22 * d).toInt()))
-        wrap.addView(
-            hint,
-            LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = (8 * d).toInt()
-            },
-        )
-        bodyContainer.addView(wrap, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-    }
-
-    private fun buildSingleFallbackLayout(@Suppress("UNUSED_PARAMETER") battery: BatteryState) {
-        if (settings.showProductImages) {
-            val heroWrap = FrameLayout(context).apply { clipChildren = false }
-            val img = makeFloatingProductView(R.drawable.img_xm4_case, 96, 0L, reversePhase = false, isCase = true)
-            heroWrap.addView(
-                img,
-                FrameLayout.LayoutParams((96 * d).toInt(), (96 * d).toInt(), Gravity.CENTER),
-            )
-            bodyContainer.addView(
-                heroWrap,
-                LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = (10 * d).toInt()
-                },
-            )
-        }
-        addSingleBatteryColumn("Tai nghe")
-    }
-
-    private fun addSingleBatteryColumn(labelText: String) {
-        val col = LinearLayout(context).apply {
-            orientation = VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-        }
-        val pct = TextView(context).apply {
-            text = "--"
-            textSize = 22f
-            letterSpacing = -0.02f
-            typeface = Typeface.create(sansFont ?: Typeface.DEFAULT_BOLD, Typeface.BOLD)
-            setTextColor(primaryText)
-            gravity = Gravity.CENTER
-        }
-        val sub = TextView(context).apply {
-            text = labelText
-            textSize = 12f
-            typeface = Typeface.create(sansFont ?: Typeface.DEFAULT, Typeface.NORMAL)
-            setTextColor(mutedText)
-            gravity = Gravity.CENTER
-        }
-        col.addView(pct)
-        col.addView(
-            sub,
-            LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = (2 * d).toInt()
-            },
-        )
-        singlePct = pct
-        singleSub = sub
-        bodyContainer.addView(col, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-    }
-
-    private fun buildMinimalBatteryColumn(labelText: String): Triple<LinearLayout, TextView, TextView> {
-        val col = LinearLayout(context).apply {
-            orientation = VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-        }
-        val value = TextView(context).apply {
-            text = "--"
-            textSize = 20f
-            letterSpacing = -0.015f
-            typeface = Typeface.create(sansFont ?: Typeface.DEFAULT_BOLD, Typeface.BOLD)
-            setTextColor(primaryText)
-            gravity = Gravity.CENTER
-        }
-        val label = TextView(context).apply {
-            text = labelText
-            textSize = 12f
-            typeface = Typeface.create(sansFont ?: Typeface.DEFAULT, Typeface.NORMAL)
-            setTextColor(mutedText)
-            gravity = Gravity.CENTER
-        }
-        col.addView(value)
-        col.addView(
-            label,
-            LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = (2 * d).toInt()
-            },
-        )
-        return Triple(col, value, label)
-    }
-
-    private fun formatBatteryText(view: TextView?, level: Int, charging: Boolean) {
-        view ?: return
-        val valid = level in 0..100
-        view.text = when {
-            !valid -> "--"
-            charging -> "⚡ $level%"
-            else -> "$level%"
-        }
-        view.setTextColor(
-            when {
-                !valid -> mutedText
-                level <= 15 -> lowBatteryText
-                else -> primaryText
-            },
-        )
     }
 
     fun updateDeviceAndBattery(newInfo: SonyDeviceInfo, battery: BatteryState) {
-        val firstBuild = currentSlotMask == Int.MIN_VALUE
-        val formChanged = newInfo.formFactor != lastFormFactor
-        val slotsChanged = newInfo.formFactor == SonyFormFactor.TRUE_WIRELESS &&
-            battery.slotMask != currentSlotMask
         deviceInfo = newInfo
-        lastBattery = battery
-        titleView.text = cleanModelLabel(newInfo)
-
-        if (firstBuild || formChanged || slotsChanged) {
-            rebuildLayout(newInfo.formFactor, battery, animateTransition = !firstBuild)
-        }
+        titleView.text = newInfo.displayName
+        rebuildLayoutFor(newInfo.formFactor, battery)
 
         if (newInfo.formFactor == SonyFormFactor.TRUE_WIRELESS) {
-            if (battery.isSingleFallbackOnly) {
-                formatBatteryText(singlePct, battery.single, battery.singleCharging)
-                singleSub?.text = if (battery.singleCharging) "Tai nghe • Đang sạc" else "Tai nghe"
-            } else {
-                formatBatteryText(leftPct, battery.left, battery.leftCharging)
-                formatBatteryText(casePct, battery.case, battery.caseCharging)
-                formatBatteryText(rightPct, battery.right, battery.rightCharging)
-            }
+            leftUnit?.setLevel(battery.left, battery.leftCharging)
+            caseUnit?.setLevel(battery.case, battery.caseCharging)
+            rightUnit?.setLevel(battery.right, battery.rightCharging)
         } else {
-            val level = battery.primarySingleLevel
-            val charging = battery.primarySingleCharging
-            formatBatteryText(singlePct, level, charging)
-            singleSub?.text = buildString {
-                append(
-                    if (newInfo.formFactor == SonyFormFactor.OVER_EAR) {
-                        context.getString(R.string.label_headphone)
-                    } else {
-                        context.getString(R.string.label_neckband)
-                    },
-                )
-                if (charging && level in 0..100) append(" • Đang sạc")
-            }
+            singleUnit?.setLevel(battery.primarySingleLevel, battery.primarySingleCharging)
         }
     }
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
-            MotionEvent.ACTION_OUTSIDE -> {
-                onDismissClick()
-                return true
-            }
             MotionEvent.ACTION_DOWN -> {
                 dragStartY = event.rawY
                 onInteraction()
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                val dy = (event.rawY - dragStartY).coerceAtLeast(0f)
+                val rawDy = event.rawY - dragStartY
+                val dy = if (rawDy >= 0f) rawDy else rawDy * 0.22f
                 translationY = dy
-                alpha = (1f - (dy / (190 * d))).coerceIn(0.35f, 1f)
+                val dragRatio = (rawDy.coerceAtLeast(0f) / (240f * d)).coerceIn(0f, 1f)
+                alpha = 1f - dragRatio * 0.65f
+                val sc = 1f - dragRatio * 0.05f
+                scaleX = sc
+                scaleY = sc
                 return true
             }
-            MotionEvent.ACTION_UP -> {
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 val dy = event.rawY - dragStartY
                 when {
-                    dy > 40 * d -> onDismissClick()
-                    isPreview && abs(dy) < 10 * d -> onDismissClick()
+                    dy > 62 * d -> onDismissClick()
+                    abs(dy) < 8 * d && event.actionMasked == MotionEvent.ACTION_UP -> {
+                        animate().translationY(0f).scaleX(1f).scaleY(1f).alpha(1f)
+                            .setInterpolator(OvershootInterpolator(0.7f))
+                            .setDuration(220L).start()
+                        performClick()
+                    }
                     else -> {
-                        animate()
-                            .translationY(0f)
-                            .alpha(1f)
-                            .setDuration(220L)
-                            .setInterpolator(PathInterpolator(0.18f, 1f, 0.3f, 1f))
-                            .start()
-                        onInteractionEnd()
+                        animate().translationY(0f).scaleX(1f).scaleY(1f).alpha(1f)
+                            .setInterpolator(OvershootInterpolator(0.8f))
+                            .setDuration(240L).start()
                     }
                 }
                 return true
             }
-            MotionEvent.ACTION_CANCEL -> {
-                animate()
-                    .translationY(0f)
-                    .alpha(1f)
-                    .setDuration(220L)
-                    .setInterpolator(PathInterpolator(0.18f, 1f, 0.3f, 1f))
-                    .start()
-                onInteractionEnd()
-                return true
-            }
         }
         return super.onTouchEvent(event)
+    }
+
+    override fun performClick(): Boolean = super.performClick()
+
+    override fun onDetachedFromWindow() {
+        stopUnitAnimations()
+        super.onDetachedFromWindow()
     }
 }

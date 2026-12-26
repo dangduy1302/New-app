@@ -1,85 +1,51 @@
 package com.example.overlay
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
-import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
-import android.view.View
+import android.view.MotionEvent
 import android.view.WindowInsets
 import android.view.WindowManager
-import android.view.animation.PathInterpolator
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import com.example.MainActivity
 import com.example.bluetooth.BatteryState
 import com.example.bluetooth.SonyDeviceInfo
 import com.example.data.PopupPosition
 import com.example.data.PopupSettings
-import com.example.data.PopupThemeMode
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.min
 
 /**
- * Smooth, leak-proof WindowManager floating popup presenter:
- * - Sized cleanly inside screen width with side margins (never overflows).
- * - Positioned slightly above the navigation bar using WindowInsets safe-area fitting.
- * - Uses hardware-layered smooth enter (260ms) and exit (210ms) glide transitions.
- * - Guarantees windowManager.removeView() even if animations are cancelled or disabled.
+ * Quản lý hiển thị cửa sổ nổi Popup Liquid Glass qua WindowManager.
+ * Giữ nguyên chữ ký hàm để tương thích hoàn toàn với BudsMonitorService bản cũ.
  */
 class HeyMelodyOverlayManager(private val context: Context) {
 
-    private val appContext = context.applicationContext
-    private val mainLooper = Looper.getMainLooper()
-    private val mainHandler = Handler(mainLooper)
-    private val windowManager = appContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-
     companion object {
+        private val mainHandler = Handler(Looper.getMainLooper())
         @Volatile
-        private var globalActiveView: HeyMelodyPopupView? = null
-        private var globalDismissRunnable: Runnable? = null
-        private var globalAutoDismissSeconds: Int = 8
+        private var activeView: HeyMelodyPopupView? = null
+        @Volatile
+        private var dismissRunnable: Runnable? = null
+        @Volatile
+        private var lastDeviceInfo: SonyDeviceInfo? = null
+        @Volatile
+        private var lastBattery: BatteryState? = null
+        @Volatile
+        private var lastIsPreview: Boolean = false
+        @Volatile
+        private var isDismissing: Boolean = false
     }
+
+    private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
     val isShowing: Boolean
-        get() = globalActiveView != null
-
-    private inline fun runOnMainImmediate(crossinline block: () -> Unit) {
-        if (Looper.myLooper() == mainLooper) {
-            block()
-        } else {
-            mainHandler.postAtFrontOfQueue { block() }
-        }
-    }
-
-    private fun computeSafePopupWidthPx(density: Float): Int {
-        val metrics = windowManager.currentWindowMetrics
-        val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
-            WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(),
-        )
-        val usableWidth = (metrics.bounds.width() - insets.left - insets.right).coerceAtLeast(1)
-        val sideMargins = (28f * density).toInt() // 14dp on each side
-        val maxCardWidth = (420f * density).toInt()
-        return min((usableWidth - sideMargins).coerceAtLeast((240f * density).toInt()), maxCardWidth)
-    }
-
-    private fun resolveIsDark(settings: PopupSettings): Boolean {
-        return when (settings.themeMode) {
-            PopupThemeMode.LIGHT_CERAMIC -> false
-            PopupThemeMode.DARK_OBSIDIAN -> true
-            PopupThemeMode.FOLLOW_SYSTEM -> {
-                val nightMask = appContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
-                nightMask == Configuration.UI_MODE_NIGHT_YES
-            }
-        }
-    }
-
-    fun refreshTheme(settings: PopupSettings) {
-        runOnMainImmediate {
-            globalActiveView?.applyTheme(resolveIsDark(settings))
-        }
-    }
+        get() = activeView != null
 
     fun showOrUpdate(
         deviceInfo: SonyDeviceInfo,
@@ -87,133 +53,180 @@ class HeyMelodyOverlayManager(private val context: Context) {
         settings: PopupSettings,
         isPreview: Boolean = false,
     ) {
-        runOnMainImmediate {
-            if (!Settings.canDrawOverlays(appContext)) return@runOnMainImmediate
-            globalAutoDismissSeconds = settings.autoDismissSeconds
-            val isDark = resolveIsDark(settings)
+        mainHandler.post {
+            if (!Settings.canDrawOverlays(context)) return@post
 
-            val existing = globalActiveView
-            if (existing != null) {
-                existing.applyTheme(isDark)
+            lastDeviceInfo = deviceInfo
+            lastBattery = battery
+            lastIsPreview = isPreview
+
+            val existing = activeView
+            if (existing != null && !isDismissing) {
                 existing.updateDeviceAndBattery(deviceInfo, battery)
                 scheduleAutoDismiss(settings.autoDismissSeconds)
-                return@runOnMainImmediate
+                return@post
             }
 
-            val d = appContext.resources.displayMetrics.density
-            val cardWidth = computeSafePopupWidthPx(d)
+            if (existing != null) {
+                safeRemove(existing)
+                activeView = null
+                isDismissing = false
+            }
 
-            val popup = HeyMelodyPopupView(
-                context = appContext,
-                deviceInfo = deviceInfo,
-                isPreview = isPreview,
-                settings = settings,
-                initialDark = isDark,
-                onDismissClick = { dismiss() },
-                onOpenAppClick = {
-                    dismiss()
-                    val intent = Intent(appContext, MainActivity::class.java).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                    }
-                    appContext.startActivity(intent)
-                },
-                onInteraction = { cancelAutoDismiss() },
-                onInteractionEnd = { scheduleAutoDismiss(globalAutoDismissSeconds) },
-            )
+            addPopupWindow(deviceInfo, battery, settings, isPreview, animateIn = true)
+        }
+    }
 
-            val params = WindowManager.LayoutParams(
-                cardWidth,
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
-                PixelFormat.TRANSLUCENT,
-            ).apply {
-                // Respect system navigation bar, status bar, and display cutout automatically (minSdk 34)
-                fitInsetsTypes = WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
-                fitInsetsSides = WindowInsets.Side.all()
+    /** Làm mới màu sắc ngay lập tức khi đổi Trắng / Đen / Hệ thống lúc popup đang hiển thị. */
+    fun refreshTheme(settings: PopupSettings) {
+        mainHandler.post {
+            val view = activeView ?: return@post
+            val info = lastDeviceInfo ?: return@post
+            val bat = lastBattery ?: return@post
+            safeRemove(view)
+            activeView = null
+            isDismissing = false
+            addPopupWindow(info, bat, settings, lastIsPreview, animateIn = false)
+        }
+    }
 
-                gravity = if (settings.position == PopupPosition.CENTER) {
-                    Gravity.CENTER
-                } else {
-                    Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+    @SuppressLint("ClickableViewAccessibility")
+    private fun addPopupWindow(
+        deviceInfo: SonyDeviceInfo,
+        battery: BatteryState,
+        settings: PopupSettings,
+        isPreview: Boolean,
+        animateIn: Boolean,
+    ) {
+        val d = context.resources.displayMetrics.density
+        val metrics = windowManager.currentWindowMetrics
+        val navInsetBottom = metrics.windowInsets
+            .getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars()).bottom
+        val screenWidth = metrics.bounds.width()
+        val maxCardWidth = (420 * d).toInt()
+        val cardWidth = min(screenWidth - (28 * d).toInt(), maxCardWidth)
+
+        val popup = HeyMelodyPopupView(
+            context = context,
+            deviceInfo = deviceInfo,
+            isPreview = isPreview,
+            settings = settings,
+            onDismissClick = { dismiss() },
+            onOpenAppClick = {
+                dismiss()
+                val intent = Intent(context, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 }
-                x = 0
-                // Float cleanly 16dp above the navigation bar (zero overlap with gesture pill or 3-button nav)
-                y = if (settings.position == PopupPosition.CENTER) 0 else (16f * d).toInt()
+                context.startActivity(intent)
+            },
+            onInteraction = {
+                if (settings.autoDismissSeconds > 0) {
+                    scheduleAutoDismiss(settings.autoDismissSeconds)
+                }
+            },
+        )
+
+        popup.setOnTouchListener { _, event ->
+            if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+                dismiss()
+                true
+            } else {
+                false
             }
+        }
 
-            runCatching {
-                windowManager.addView(popup, params)
-                globalActiveView = popup
-                popup.updateDeviceAndBattery(deviceInfo, battery)
+        val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
 
-                // Silky hardware-layered glide-in
-                popup.setLayerType(View.LAYER_TYPE_HARDWARE, null)
-                popup.translationY = 56f * d
-                popup.scaleX = 0.95f
-                popup.scaleY = 0.95f
+        val params = WindowManager.LayoutParams(
+            cardWidth,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            flags,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            fitInsetsTypes = WindowInsets.Type.navigationBars()
+            if (settings.position == PopupPosition.CENTER) {
+                gravity = Gravity.CENTER
+                y = 0
+            } else {
+                gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                y = (16 * d).toInt().coerceAtLeast(if (navInsetBottom > 0) (16 * d).toInt() else (18 * d).toInt())
+            }
+        }
+
+        runCatching {
+            windowManager.addView(popup, params)
+            activeView = popup
+            isDismissing = false
+            popup.updateDeviceAndBattery(deviceInfo, battery)
+
+            if (animateIn) {
+                popup.translationY = 160f * d
+                popup.scaleX = 0.90f
+                popup.scaleY = 0.90f
                 popup.alpha = 0f
                 popup.animate()
                     .translationY(0f)
                     .scaleX(1f)
                     .scaleY(1f)
                     .alpha(1f)
-                    .setDuration(260L)
-                    .setInterpolator(PathInterpolator(0.18f, 1f, 0.3f, 1f))
-                    .withEndAction {
-                        popup.setLayerType(View.LAYER_TYPE_NONE, null)
-                    }
+                    .setDuration(380L)
+                    .setInterpolator(OvershootInterpolator(0.85f))
                     .start()
-
-                scheduleAutoDismiss(settings.autoDismissSeconds)
             }
+
+            scheduleAutoDismiss(settings.autoDismissSeconds)
         }
     }
 
     fun dismiss() {
-        runOnMainImmediate {
+        mainHandler.post {
             cancelAutoDismiss()
-            val view = globalActiveView ?: return@runOnMainImmediate
-            globalActiveView = null
-
-            val removed = AtomicBoolean(false)
-            val safeRemove = Runnable {
-                if (removed.compareAndSet(false, true)) {
-                    view.setLayerType(View.LAYER_TYPE_NONE, null)
-                    runCatching { windowManager.removeViewImmediate(view) }
-                        .onFailure { runCatching { windowManager.removeView(view) } }
-                }
-            }
-
-            val d = appContext.resources.displayMetrics.density
+            val view = activeView ?: return@post
+            if (isDismissing) return@post
+            isDismissing = true
+            val d = context.resources.displayMetrics.density
             view.animate().cancel()
-            view.setLayerType(View.LAYER_TYPE_HARDWARE, null)
             view.animate()
-                .translationY(76f * d)
-                .scaleX(0.96f)
-                .scaleY(0.96f)
+                .translationY(140f * d)
+                .scaleX(0.92f)
+                .scaleY(0.92f)
                 .alpha(0f)
                 .setDuration(210L)
-                .setInterpolator(PathInterpolator(0.4f, 0f, 1f, 1f))
-                .withEndAction { safeRemove.run() }
+                .setInterpolator(DecelerateInterpolator(1.6f))
+                .withEndAction {
+                    safeRemove(view)
+                    if (activeView === view) activeView = null
+                    isDismissing = false
+                }
                 .start()
 
-            // Guaranteed fallback in case animator is cancelled or disabled on system settings
-            mainHandler.postDelayed(safeRemove, 270L)
+            mainHandler.postDelayed({
+                if (activeView === view) {
+                    safeRemove(view)
+                    activeView = null
+                    isDismissing = false
+                }
+            }, 340L)
         }
+    }
+
+    private fun safeRemove(view: HeyMelodyPopupView) {
+        runCatching { windowManager.removeViewImmediate(view) }
     }
 
     private fun scheduleAutoDismiss(seconds: Int) {
         cancelAutoDismiss()
         if (seconds <= 0) return
         val runnable = Runnable { dismiss() }
-        globalDismissRunnable = runnable
+        dismissRunnable = runnable
         mainHandler.postDelayed(runnable, seconds * 1000L)
     }
 
     private fun cancelAutoDismiss() {
-        globalDismissRunnable?.let { mainHandler.removeCallbacks(it) }
-        globalDismissRunnable = null
+        dismissRunnable?.let { mainHandler.removeCallbacks(it) }
+        dismissRunnable = null
     }
 }

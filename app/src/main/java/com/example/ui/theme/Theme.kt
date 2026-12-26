@@ -1,5 +1,6 @@
 package com.example.ui.theme
 
+import android.app.Activity
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
@@ -8,20 +9,20 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.platform.LocalContext
-
-val LocalAppDark = compositionLocalOf { false }
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
+import com.example.data.PopupThemeMode
 
 private val DarkColorScheme = darkColorScheme(
     primary = PorcelainText,
     onPrimary = ObsidianNight,
-    primaryContainer = IrisAccentSoftDark,
+    primaryContainer = ObsidianElevated,
     onPrimaryContainer = PorcelainText,
-    secondary = SonyGoldBright,
+    secondary = SonyGold,
     onSecondary = ObsidianNight,
-    secondaryContainer = ObsidianElevated,
+    secondaryContainer = ColorTokens.DarkGoldTint,
     onSecondaryContainer = PorcelainText,
     background = ObsidianNight,
     onBackground = PorcelainText,
@@ -36,11 +37,11 @@ private val DarkColorScheme = darkColorScheme(
 private val LightColorScheme = lightColorScheme(
     primary = ObsidianInk,
     onPrimary = CeramicWhite,
-    primaryContainer = IrisAccentSoftLight,
+    primaryContainer = CardMistSurface,
     onPrimaryContainer = ObsidianInk,
-    secondary = IrisAccent,
+    secondary = SonyGold,
     onSecondary = CeramicWhite,
-    secondaryContainer = CardMistSurface,
+    secondaryContainer = SonyGoldSoft,
     onSecondaryContainer = ObsidianInk,
     background = SoftMistBackground,
     onBackground = ObsidianInk,
@@ -51,6 +52,19 @@ private val LightColorScheme = lightColorScheme(
     outline = SubtleOutlineLight,
     error = BatteryLowCoral,
 )
+
+private object ColorTokens {
+    val DarkGoldTint = androidx.compose.ui.graphics.Color(0xFF2B2217)
+}
+
+@Composable
+fun resolveDarkTheme(themeMode: PopupThemeMode): Boolean {
+    return when (themeMode) {
+        PopupThemeMode.LIGHT_CERAMIC -> false
+        PopupThemeMode.DARK_OBSIDIAN -> true
+        PopupThemeMode.FOLLOW_SYSTEM -> isSystemInDarkTheme()
+    }
+}
 
 @Composable
 fun SonyBudsTheme(
@@ -67,11 +81,20 @@ fun SonyBudsTheme(
         else -> LightColorScheme
     }
 
-    CompositionLocalProvider(LocalAppDark provides darkTheme) {
-        MaterialTheme(
-            colorScheme = colorScheme,
-            typography = Typography,
-            content = content,
-        )
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window ?: return@SideEffect
+            WindowCompat.getInsetsController(window, view).apply {
+                isAppearanceLightStatusBars = !darkTheme
+                isAppearanceLightNavigationBars = !darkTheme
+            }
+        }
     }
+
+    MaterialTheme(
+        colorScheme = colorScheme,
+        typography = Typography,
+        content = content,
+    )
 }
