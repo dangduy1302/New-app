@@ -34,14 +34,26 @@ class BootCompletedReceiver : BroadcastReceiver() {
         }
         if (!hasBt) return
 
+        val appContext = context.applicationContext
+        val syncEnabled = SettingsRepository.isMonitorEnabledSync(appContext)
+        if (syncEnabled == true) {
+            val serviceIntent = Intent(appContext, BudsMonitorService::class.java)
+            runCatching {
+                ContextCompat.startForegroundService(appContext, serviceIntent)
+            }
+            return
+        }
+        if (syncEnabled == false) return
+
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val settings = SettingsRepository(context.applicationContext).settings.first()
+                val settings = SettingsRepository(appContext).settings.first()
+                SettingsRepository.setMonitorEnabledSync(appContext, settings.monitorEnabled)
                 if (settings.monitorEnabled) {
-                    val serviceIntent = Intent(context.applicationContext, BudsMonitorService::class.java)
+                    val serviceIntent = Intent(appContext, BudsMonitorService::class.java)
                     runCatching {
-                        ContextCompat.startForegroundService(context.applicationContext, serviceIntent)
+                        ContextCompat.startForegroundService(appContext, serviceIntent)
                     }
                 }
             } finally {

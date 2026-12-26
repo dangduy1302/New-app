@@ -7,6 +7,7 @@ import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.transition.ChangeBounds
@@ -43,6 +44,7 @@ class HeyMelodyPopupView(
     private var deviceInfo: SonyDeviceInfo,
     private val isPreview: Boolean,
     private val settings: PopupSettings,
+    initialDark: Boolean,
     private val onDismissClick: () -> Unit,
     @Suppress("UNUSED_PARAMETER") private val onOpenAppClick: () -> Unit,
     private val onInteraction: () -> Unit,
@@ -52,13 +54,15 @@ class HeyMelodyPopupView(
     private val d = resources.displayMetrics.density
     private val sansFont = runCatching { ResourcesCompat.getFont(context, R.font.plus_jakarta_sans) }.getOrNull()
 
-    // Pure white seamless canvas matching studio renders + subtle hairline rim for white backdrops
-    private val sheetColor = 0xFFFFFFFF.toInt()
-    private val strokeColor = 0x16000000
-    private val primaryText = 0xFF111114.toInt()
-    private val mutedText = 0xFF6E6E73.toInt()
-    private val lowBatteryText = 0xFFD93025.toInt()
+    private var isDarkTheme: Boolean = initialDark
+    private var sheetColor: Int = 0
+    private var strokeColor: Int = 0
+    private var handleColor: Int = 0
+    private var primaryText: Int = 0
+    private var mutedText: Int = 0
+    private var lowBatteryText: Int = 0
 
+    private val handleView: View
     private val titleView: TextView
     private val bodyContainer: LinearLayout
     private val runningAnimators = mutableListOf<Animator>()
@@ -66,8 +70,14 @@ class HeyMelodyPopupView(
     private var leftPct: TextView? = null
     private var casePct: TextView? = null
     private var rightPct: TextView? = null
+    private var leftLabel: TextView? = null
+    private var caseLabel: TextView? = null
+    private var rightLabel: TextView? = null
     private var singlePct: TextView? = null
     private var singleSub: TextView? = null
+    private var loadingSpinner: ProgressBar? = null
+    private var loadingHint: TextView? = null
+    private var lastBattery: BatteryState = BatteryState()
     private var currentSlotMask: Int = Int.MIN_VALUE
     private var lastFormFactor: SonyFormFactor = deviceInfo.formFactor
 
@@ -76,6 +86,8 @@ class HeyMelodyPopupView(
     init {
         orientation = VERTICAL
         setPadding((18 * d).toInt(), (10 * d).toInt(), (18 * d).toInt(), (18 * d).toInt())
+
+        resolvePalette(isDarkTheme)
 
         background = GradientDrawable().apply {
             setColor(sheetColor)
@@ -87,14 +99,14 @@ class HeyMelodyPopupView(
         clipChildren = false
 
         // Subtle drag handle
-        val handle = View(context).apply {
+        handleView = View(context).apply {
             background = GradientDrawable().apply {
-                setColor(0x22111114)
+                setColor(handleColor)
                 cornerRadius = 2f * d
             }
         }
         addView(
-            handle,
+            handleView,
             LayoutParams((34 * d).toInt(), (4 * d).toInt()).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
                 bottomMargin = (12 * d).toInt()
@@ -126,6 +138,56 @@ class HeyMelodyPopupView(
         )
     }
 
+    private fun resolvePalette(dark: Boolean) {
+        if (dark) {
+            sheetColor = 0xFF111114.toInt()
+            strokeColor = 0x28FFFFFF
+            handleColor = 0x38FFFFFF
+            primaryText = 0xFFFFFFFF.toInt()
+            mutedText = 0xFFA1A1A6.toInt()
+            lowBatteryText = 0xFFFF6B6B.toInt()
+        } else {
+            sheetColor = 0xFFFFFFFF.toInt()
+            strokeColor = 0x16000000
+            handleColor = 0x22111114
+            primaryText = 0xFF111114.toInt()
+            mutedText = 0xFF6E6E73.toInt()
+            lowBatteryText = 0xFFD93025.toInt()
+        }
+    }
+
+    fun applyTheme(isDark: Boolean) {
+        if (isDarkTheme == isDark) return
+        isDarkTheme = isDark
+        resolvePalette(isDark)
+
+        (background as? GradientDrawable)?.apply {
+            setColor(sheetColor)
+            setStroke((1 * d).toInt().coerceAtLeast(1), strokeColor)
+        }
+        (handleView.background as? GradientDrawable)?.setColor(handleColor)
+        titleView.setTextColor(primaryText)
+        leftLabel?.setTextColor(mutedText)
+        caseLabel?.setTextColor(mutedText)
+        rightLabel?.setTextColor(mutedText)
+        singleSub?.setTextColor(mutedText)
+        loadingHint?.setTextColor(mutedText)
+        loadingSpinner?.indeterminateTintList = ColorStateList.valueOf(mutedText)
+
+        // Re-apply battery value text colors cleanly
+        if (deviceInfo.formFactor == SonyFormFactor.TRUE_WIRELESS) {
+            if (lastBattery.isSingleFallbackOnly) {
+                formatBatteryText(singlePct, lastBattery.single, lastBattery.singleCharging)
+            } else {
+                formatBatteryText(leftPct, lastBattery.left, lastBattery.leftCharging)
+                formatBatteryText(casePct, lastBattery.case, lastBattery.caseCharging)
+                formatBatteryText(rightPct, lastBattery.right, lastBattery.rightCharging)
+            }
+        } else {
+            formatBatteryText(singlePct, lastBattery.primarySingleLevel, lastBattery.primarySingleCharging)
+        }
+    }
+
     private fun clearAnimators() {
         runningAnimators.forEach { it.cancel() }
         runningAnimators.clear()
@@ -151,7 +213,6 @@ class HeyMelodyPopupView(
         val img = ImageView(context).apply {
             setImageResource(drawableRes)
             scaleType = ImageView.ScaleType.FIT_CENTER
-            setBackgroundColor(sheetColor)
             contentDescription = null
             cameraDistance = 18f * d * sizeDp
             // Frame-1 visible with subtle tilt-in (no stuttery alpha=0 / 360° spin!)
@@ -229,7 +290,9 @@ class HeyMelodyPopupView(
         clearAnimators()
         bodyContainer.removeAllViews()
         leftPct = null; casePct = null; rightPct = null
+        leftLabel = null; caseLabel = null; rightLabel = null
         singlePct = null; singleSub = null
+        loadingSpinner = null; loadingHint = null
         lastFormFactor = formFactor
 
         if (formFactor == SonyFormFactor.TRUE_WIRELESS) {
@@ -285,18 +348,21 @@ class HeyMelodyPopupView(
                         gravity = Gravity.CENTER
                     }
                     if (showLeft) {
-                        val (lCol, lVal) = buildMinimalBatteryColumn("Trái")
+                        val (lCol, lVal, lLbl) = buildMinimalBatteryColumn("Trái")
                         leftPct = lVal
+                        leftLabel = lLbl
                         batteryRow.addView(lCol, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
                     }
                     if (showCase) {
-                        val (cCol, cVal) = buildMinimalBatteryColumn("Hộp sạc")
+                        val (cCol, cVal, cLbl) = buildMinimalBatteryColumn("Hộp sạc")
                         casePct = cVal
+                        caseLabel = cLbl
                         batteryRow.addView(cCol, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
                     }
                     if (showRight) {
-                        val (rCol, rVal) = buildMinimalBatteryColumn("Phải")
+                        val (rCol, rVal, rLbl) = buildMinimalBatteryColumn("Phải")
                         rightPct = rVal
+                        rightLabel = rLbl
                         batteryRow.addView(rCol, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
                     }
                     bodyContainer.addView(batteryRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
@@ -336,6 +402,7 @@ class HeyMelodyPopupView(
         }
         val spinner = ProgressBar(context, null, android.R.attr.progressBarStyleSmall).apply {
             isIndeterminate = true
+            indeterminateTintList = ColorStateList.valueOf(mutedText)
         }
         val hint = TextView(context).apply {
             text = "Đang đọc mức pin…"
@@ -344,6 +411,8 @@ class HeyMelodyPopupView(
             setTextColor(mutedText)
             gravity = Gravity.CENTER
         }
+        loadingSpinner = spinner
+        loadingHint = hint
         wrap.addView(spinner, LayoutParams((22 * d).toInt(), (22 * d).toInt()))
         wrap.addView(
             hint,
@@ -404,7 +473,7 @@ class HeyMelodyPopupView(
         bodyContainer.addView(col, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     }
 
-    private fun buildMinimalBatteryColumn(labelText: String): Pair<LinearLayout, TextView> {
+    private fun buildMinimalBatteryColumn(labelText: String): Triple<LinearLayout, TextView, TextView> {
         val col = LinearLayout(context).apply {
             orientation = VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
@@ -431,7 +500,7 @@ class HeyMelodyPopupView(
                 topMargin = (2 * d).toInt()
             },
         )
-        return col to value
+        return Triple(col, value, label)
     }
 
     private fun formatBatteryText(view: TextView?, level: Int, charging: Boolean) {
@@ -457,6 +526,7 @@ class HeyMelodyPopupView(
         val slotsChanged = newInfo.formFactor == SonyFormFactor.TRUE_WIRELESS &&
             battery.slotMask != currentSlotMask
         deviceInfo = newInfo
+        lastBattery = battery
         titleView.text = cleanModelLabel(newInfo)
 
         if (firstBuild || formChanged || slotsChanged) {

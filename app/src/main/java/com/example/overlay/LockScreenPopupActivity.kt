@@ -79,9 +79,14 @@ class LockScreenPopupActivity : ComponentActivity() {
         settingsRepository = SettingsRepository(applicationContext)
 
         setContent {
-            SonyBudsTheme {
+            val settings by settingsRepository.settings.collectAsStateWithLifecycle(initialValue = PopupSettings())
+            val isDarkCard = when (settings.themeMode) {
+                PopupThemeMode.DARK_OBSIDIAN -> true
+                PopupThemeMode.LIGHT_CERAMIC -> false
+                PopupThemeMode.FOLLOW_SYSTEM -> isSystemInDarkTheme()
+            }
+            SonyBudsTheme(darkTheme = isDarkCard) {
                 val liveState by BudsStateRepository.state.collectAsStateWithLifecycle()
-                val settings by settingsRepository.settings.collectAsStateWithLifecycle(initialValue = PopupSettings())
                 val dismissTick by BudsStateRepository.lockPopupDismissTick.collectAsStateWithLifecycle()
                 val scope = rememberCoroutineScope()
 

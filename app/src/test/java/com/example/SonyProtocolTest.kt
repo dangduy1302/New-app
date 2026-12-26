@@ -136,6 +136,19 @@ class SonyProtocolTest {
     }
 
     @Test
+    fun `batteryCommandSpecs prioritizes cached scheme and deduplicates commands`() {
+        val specs = SonyProtocol.batteryCommandSpecs(preferSingle = false, preferredScheme = "V1_CMD1_10")
+        assertEquals(SonyProtocol.TYPE_CMD1, specs[0].type)
+        assertEquals(0x10, specs[0].payload[0].toInt() and 0xFF)
+        assertEquals(0x01, specs[0].payload[1].toInt() and 0xFF)
+        assertEquals(specs.size, specs.toSet().size)
+
+        assertEquals("V2_CMD1_22", SonyProtocol.inferBatteryScheme(SonyProtocol.TYPE_CMD1, byteArrayOf(0x23, 0x09, 80, 0, 80, 0)))
+        assertEquals("V2_CMD2_10", SonyProtocol.inferBatteryScheme(SonyProtocol.TYPE_CMD2, byteArrayOf(0x11, 0x0A, 60, 0)))
+        assertEquals("V1_CMD1_10", SonyProtocol.inferBatteryScheme(SonyProtocol.TYPE_CMD1, byteArrayOf(0x11, 0x01, 75, 0, 75, 0)))
+    }
+
+    @Test
     fun `parseModelName extracts printable ASCII model string`() {
         val modelBytes = "WH-1000XM5".toByteArray(Charsets.UTF_8)
         val payload = byteArrayOf(0x05, 0x01, modelBytes.size.toByte()) + modelBytes

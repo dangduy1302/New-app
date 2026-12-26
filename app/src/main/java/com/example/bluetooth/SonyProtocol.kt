@@ -115,7 +115,17 @@ object SonyProtocol {
     private const val INFO_TYPE_MODEL_NAME = 0x01
 
     /** Một lệnh chờ gửi để dịch vụ gán đúng seq luân phiên (0 -> 1 -> 0) theo chuẩn Stop-and-Wait ARQ của Sony. */
-    data class RawCommand(val type: Int, val payload: ByteArray)
+    data class RawCommand(val type: Int, val payload: ByteArray) {
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is RawCommand) return false
+            return type == other.type && payload.contentEquals(other.payload)
+        }
+
+        override fun hashCode(): Int {
+            return 31 * type + payload.contentHashCode()
+        }
+    }
 
     fun build(type: Int, seq: Int, payload: ByteArray): ByteArray {
         val body = ByteArrayOutputStream().apply {
@@ -153,41 +163,97 @@ object SonyProtocol {
         RawCommand(TYPE_CMD1, byteArrayOf(CMD_DEVICE_INFO_GET.toByte(), INFO_TYPE_MODEL_NAME.toByte()))
 
     /**
-     * Danh sách lệnh hỏi pin ưu tiên đúng kiểu tai nghe, phủ toàn bộ biến thể V1 & V2
-     * để dịch vụ gửi tuần tự theo ACK (không đè seq).
+     * Danh sách lệnh hỏi pin ưu tiên đúng kiểu tai nghe, phủ toàn bộ biến thể V1 & V2.
+     * Nếu truyền preferredScheme (đã từng thành công với tai nghe này), đưa 2 lệnh trúng đích lên đầu
+     * để lần kết nối sau đọc pin trong ~30-80ms thay vì dò lại cả 12 lệnh.
      */
-    fun batteryCommandSpecs(preferSingle: Boolean = false): List<RawCommand> {
-        val specs = mutableListOf<RawCommand>()
-        if (preferSingle) {
-            // WH / WI / ULT / MDR (single battery)
-            specs += RawCommand(TYPE_CMD1, byteArrayOf(0x10, BAT_SINGLE_V1.toByte()))
-            specs += RawCommand(TYPE_CMD1, byteArrayOf(0x22, BAT_SINGLE_V1.toByte()))
-            specs += RawCommand(TYPE_CMD2, byteArrayOf(0x10, BAT_SINGLE_V2.toByte()))
-            specs += RawCommand(TYPE_CMD1, byteArrayOf(0x10, BAT_SINGLE_V2.toByte()))
-            // Fallback in case a renamed headphone is actually True Wireless
-            specs += RawCommand(TYPE_CMD1, byteArrayOf(0x22, BAT_DUAL_V2.toByte()))
-            specs += RawCommand(TYPE_CMD1, byteArrayOf(0x22, BAT_CASE_V2.toByte()))
-            specs += RawCommand(TYPE_CMD1, byteArrayOf(0x10, BAT_DUAL_V1.toByte()))
-            specs += RawCommand(TYPE_CMD1, byteArrayOf(0x10, BAT_CASE_V1.toByte()))
+    fun batteryCommandSpecs(preferSingle: Boolean = false, preferredScheme: String? = null): List<RawCommand> {
+        val v2Cmd1_22 = if (preferSingle) {
+            listOf(RawCommand(TYPE_CMD1, byteArrayOf(0x22, BAT_SINGLE_V1.toByte())))
         } else {
-            // WF / LinkBuds / INZONE Buds (True Wireless: L/R + Case)
-            // V2 (XM4 / XM5 / LinkBuds / C500 / C700N / C710N) — most common first for fastest response
-            specs += RawCommand(TYPE_CMD1, byteArrayOf(0x22, BAT_DUAL_V2.toByte()))
-            specs += RawCommand(TYPE_CMD1, byteArrayOf(0x22, BAT_CASE_V2.toByte()))
-            specs += RawCommand(TYPE_CMD2, byteArrayOf(0x10, BAT_DUAL_V2.toByte()))
-            specs += RawCommand(TYPE_CMD2, byteArrayOf(0x10, BAT_CASE_V2.toByte()))
-            // V1 (XM3 & older TWS)
-            specs += RawCommand(TYPE_CMD1, byteArrayOf(0x10, BAT_DUAL_V1.toByte()))
-            specs += RawCommand(TYPE_CMD1, byteArrayOf(0x10, BAT_CASE_V1.toByte()))
-            specs += RawCommand(TYPE_CMD1, byteArrayOf(0x22, BAT_DUAL_V1.toByte()))
-            specs += RawCommand(TYPE_CMD1, byteArrayOf(0x22, BAT_CASE_V1.toByte()))
-            // Additional CMD1/CMD2 fallback combinations used by some Sony firmware builds
-            specs += RawCommand(TYPE_CMD1, byteArrayOf(0x10, BAT_DUAL_V2.toByte()))
-            specs += RawCommand(TYPE_CMD1, byteArrayOf(0x10, BAT_CASE_V2.toByte()))
-            specs += RawCommand(TYPE_CMD1, byteArrayOf(0x10, BAT_SINGLE_V1.toByte()))
-            specs += RawCommand(TYPE_CMD1, byteArrayOf(0x22, BAT_SINGLE_V1.toByte()))
+            listOf(
+                RawCommand(TYPE_CMD1, byteArrayOf(0x22, BAT_DUAL_V2.toByte())),
+                RawCommand(TYPE_CMD1, byteArrayOf(0x22, BAT_CASE_V2.toByte())),
+            )
         }
-        return specs
+        val v2Cmd2_10 = if (preferSingle) {
+            listOf(RawCommand(TYPE_CMD2, byteArrayOf(0x10, BAT_SINGLE_V2.toByte())))
+        } else {
+            listOf(
+                RawCommand(TYPE_CMD2, byteArrayOf(0x10, BAT_DUAL_V2.toByte())),
+                RawCommand(TYPE_CMD2, byteArrayOf(0x10, BAT_CASE_V2.toByte())),
+            )
+        }
+        val v1Cmd1_10 = if (preferSingle) {
+            listOf(RawCommand(TYPE_CMD1, byteArrayOf(0x10, BAT_SINGLE_V1.toByte())))
+        } else {
+            listOf(
+                RawCommand(TYPE_CMD1, byteArrayOf(0x10, BAT_DUAL_V1.toByte())),
+                RawCommand(TYPE_CMD1, byteArrayOf(0x10, BAT_CASE_V1.toByte())),
+            )
+        }
+        val v1Cmd1_22 = if (preferSingle) {
+            listOf(RawCommand(TYPE_CMD1, byteArrayOf(0x22, BAT_SINGLE_V1.toByte())))
+        } else {
+            listOf(
+                RawCommand(TYPE_CMD1, byteArrayOf(0x22, BAT_DUAL_V1.toByte())),
+                RawCommand(TYPE_CMD1, byteArrayOf(0x22, BAT_CASE_V1.toByte())),
+            )
+        }
+        val v2Cmd1_10 = if (preferSingle) {
+            listOf(RawCommand(TYPE_CMD1, byteArrayOf(0x10, BAT_SINGLE_V2.toByte())))
+        } else {
+            listOf(
+                RawCommand(TYPE_CMD1, byteArrayOf(0x10, BAT_DUAL_V2.toByte())),
+                RawCommand(TYPE_CMD1, byteArrayOf(0x10, BAT_CASE_V2.toByte())),
+            )
+        }
+
+        val ordered = LinkedHashSet<RawCommand>()
+        when (preferredScheme) {
+            "V2_CMD1_22" -> ordered.addAll(v2Cmd1_22)
+            "V2_CMD2_10" -> ordered.addAll(v2Cmd2_10)
+            "V1_CMD1_10" -> ordered.addAll(v1Cmd1_10)
+            "V1_CMD1_22" -> ordered.addAll(v1Cmd1_22)
+            "V2_CMD1_10" -> ordered.addAll(v2Cmd1_10)
+        }
+
+        if (preferSingle) {
+            ordered.addAll(v1Cmd1_10)
+            ordered.addAll(v2Cmd1_22)
+            ordered.addAll(v2Cmd2_10)
+            ordered.addAll(v2Cmd1_10)
+            // Fallback in case a renamed headphone is actually True Wireless
+            ordered.add(RawCommand(TYPE_CMD1, byteArrayOf(0x22, BAT_DUAL_V2.toByte())))
+            ordered.add(RawCommand(TYPE_CMD1, byteArrayOf(0x22, BAT_CASE_V2.toByte())))
+            ordered.add(RawCommand(TYPE_CMD1, byteArrayOf(0x10, BAT_DUAL_V1.toByte())))
+            ordered.add(RawCommand(TYPE_CMD1, byteArrayOf(0x10, BAT_CASE_V1.toByte())))
+        } else {
+            ordered.addAll(v2Cmd1_22)
+            ordered.addAll(v2Cmd2_10)
+            ordered.addAll(v1Cmd1_10)
+            ordered.addAll(v1Cmd1_22)
+            ordered.addAll(v2Cmd1_10)
+            ordered.add(RawCommand(TYPE_CMD1, byteArrayOf(0x10, BAT_SINGLE_V1.toByte())))
+            ordered.add(RawCommand(TYPE_CMD1, byteArrayOf(0x22, BAT_SINGLE_V1.toByte())))
+        }
+        return ordered.toList()
+    }
+
+    /** Suy ra scheme pin đã thành công để lưu cache cho các lần kết nối sau. */
+    fun inferBatteryScheme(frameType: Int, payload: ByteArray): String? {
+        if (payload.size < 2) return null
+        val cmd = payload[0].toInt() and 0xFF
+        val inquired = payload[1].toInt() and 0xFF
+        val isV2Type = inquired == BAT_SINGLE_V2 || inquired == BAT_DUAL_V2 || inquired == BAT_CASE_V2
+        return when {
+            (cmd == 0x23 || cmd == 0x25) && isV2Type -> "V2_CMD1_22"
+            (cmd == 0x23 || cmd == 0x25) -> "V1_CMD1_22"
+            (cmd == 0x11 || cmd == 0x13) && frameType == TYPE_CMD2 && isV2Type -> "V2_CMD2_10"
+            (cmd == 0x11 || cmd == 0x13) && isV2Type -> "V2_CMD1_10"
+            (cmd == 0x11 || cmd == 0x13) -> "V1_CMD1_10"
+            else -> null
+        }
     }
 
     /** Giữ lại helper cũ để tương thích test/code cũ. */

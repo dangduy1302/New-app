@@ -110,11 +110,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         viewModelScope.launch {
+            var checkedAutoStart = false
             settingsRepository.settings.collect { persisted ->
-                // Clear optimistic override once persisted matches, or seed initial value immediately
                 val currentOpt = optimisticSettings.value
                 if (currentOpt == null || currentOpt == persisted) {
                     optimisticSettings.value = persisted
+                }
+                if (!checkedAutoStart) {
+                    checkedAutoStart = true
+                    if (persisted.monitorEnabled && !BudsStateRepository.state.value.serviceRunning && readPermissions().hasBluetoothConnect) {
+                        startMonitorService()
+                    }
                 }
             }
         }
@@ -270,6 +276,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             refreshEnvironment()
             return
         }
+        SettingsRepository.setMonitorEnabledSync(appContext, true)
         viewModelScope.launch(Dispatchers.IO) { settingsRepository.setMonitorEnabled(true) }
         val intent = Intent(appContext, BudsMonitorService::class.java)
         runCatching {
@@ -280,6 +287,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun stopMonitorService() {
+        SettingsRepository.setMonitorEnabledSync(appContext, false)
         viewModelScope.launch(Dispatchers.IO) { settingsRepository.setMonitorEnabled(false) }
         if (!uiState.value.liveState.serviceRunning) return
         val intent = Intent(appContext, BudsMonitorService::class.java).apply {
@@ -369,10 +377,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setThemeMode(mode: PopupThemeMode) {
+        val updated = uiState.value.settings.copy(themeMode = mode)
         updateSettingOptimistically(
             transform = { it.copy(themeMode = mode) },
             persist = { settingsRepository.setThemeMode(mode) },
         )
+        if (overlayManager.isShowing) {
+            overlayManager.refreshTheme(updated)
+        }
     }
 
     fun setAutoDismissSeconds(seconds: Int) {

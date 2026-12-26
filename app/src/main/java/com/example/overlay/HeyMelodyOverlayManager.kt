@@ -2,6 +2,7 @@ package com.example.overlay
 
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.os.Handler
 import android.os.Looper
@@ -16,6 +17,7 @@ import com.example.bluetooth.BatteryState
 import com.example.bluetooth.SonyDeviceInfo
 import com.example.data.PopupPosition
 import com.example.data.PopupSettings
+import com.example.data.PopupThemeMode
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.min
 
@@ -62,6 +64,23 @@ class HeyMelodyOverlayManager(private val context: Context) {
         return min((usableWidth - sideMargins).coerceAtLeast((240f * density).toInt()), maxCardWidth)
     }
 
+    private fun resolveIsDark(settings: PopupSettings): Boolean {
+        return when (settings.themeMode) {
+            PopupThemeMode.LIGHT_CERAMIC -> false
+            PopupThemeMode.DARK_OBSIDIAN -> true
+            PopupThemeMode.FOLLOW_SYSTEM -> {
+                val nightMask = appContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+                nightMask == Configuration.UI_MODE_NIGHT_YES
+            }
+        }
+    }
+
+    fun refreshTheme(settings: PopupSettings) {
+        runOnMainImmediate {
+            globalActiveView?.applyTheme(resolveIsDark(settings))
+        }
+    }
+
     fun showOrUpdate(
         deviceInfo: SonyDeviceInfo,
         battery: BatteryState,
@@ -71,9 +90,11 @@ class HeyMelodyOverlayManager(private val context: Context) {
         runOnMainImmediate {
             if (!Settings.canDrawOverlays(appContext)) return@runOnMainImmediate
             globalAutoDismissSeconds = settings.autoDismissSeconds
+            val isDark = resolveIsDark(settings)
 
             val existing = globalActiveView
             if (existing != null) {
+                existing.applyTheme(isDark)
                 existing.updateDeviceAndBattery(deviceInfo, battery)
                 scheduleAutoDismiss(settings.autoDismissSeconds)
                 return@runOnMainImmediate
@@ -87,6 +108,7 @@ class HeyMelodyOverlayManager(private val context: Context) {
                 deviceInfo = deviceInfo,
                 isPreview = isPreview,
                 settings = settings,
+                initialDark = isDark,
                 onDismissClick = { dismiss() },
                 onOpenAppClick = {
                     dismiss()

@@ -91,6 +91,31 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun setMonitorEnabled(enabled: Boolean) {
+        context.getSharedPreferences(FAST_CACHE_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_MONITOR_ENABLED_SYNC, enabled)
+            .apply()
         context.budsDataStore.edit { it[Keys.MONITOR_ENABLED] = enabled }
+    }
+
+    companion object {
+        const val FAST_CACHE_PREFS = "sony_fast_cache"
+        const val KEY_MONITOR_ENABLED_SYNC = "monitor_enabled_sync"
+
+        fun isMonitorEnabledSync(context: Context): Boolean? {
+            val prefs = context.getSharedPreferences(FAST_CACHE_PREFS, Context.MODE_PRIVATE)
+            return if (prefs.contains(KEY_MONITOR_ENABLED_SYNC)) {
+                prefs.getBoolean(KEY_MONITOR_ENABLED_SYNC, false)
+            } else {
+                null
+            }
+        }
+
+        fun setMonitorEnabledSync(context: Context, enabled: Boolean) {
+            context.getSharedPreferences(FAST_CACHE_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_MONITOR_ENABLED_SYNC, enabled)
+                .apply()
+        }
     }
 }

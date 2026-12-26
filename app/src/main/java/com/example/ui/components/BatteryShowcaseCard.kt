@@ -68,7 +68,7 @@ fun BatteryShowcaseCard(
     val statusDotColor = when {
         isConnected -> if (isDark) Color(0xFF66BB6A) else SonyChargingGreen
         liveState.connectionStatus == ConnectionStatus.ERROR -> BatteryLowCoral
-        else -> if (showProductImages) Color(0xFF8E8E93) else MaterialTheme.colorScheme.onSurfaceVariant
+        else -> if (isDark) Color(0xFFA1A1A6) else Color(0xFF6E6E73)
     }
 
     val statusText = when {
@@ -86,14 +86,21 @@ fun BatteryShowcaseCard(
         }
     }
 
-    val heroPrimary = if (showProductImages) Color(0xFF111114) else MaterialTheme.colorScheme.onSurface
-    val heroMuted = if (showProductImages) Color(0xFF6E6E73) else MaterialTheme.colorScheme.onSurfaceVariant
+    val heroPrimary = if (isDark) Color.White else Color(0xFF111114)
+    val heroMuted = if (isDark) Color(0xFFA1A1A6) else Color(0xFF6E6E73)
+    val heroCardBg = if (isDark) Color(0xFF111114) else Color.White
     val heroShape = RoundedCornerShape(28.dp)
 
-    val whiteBorderBrush = remember {
-        Brush.linearGradient(
-            listOf(Color.White, Color.White.copy(alpha = 0.55f), Color.White.copy(alpha = 0.85f)),
-        )
+    val heroBorderBrush = remember(isDark) {
+        if (isDark) {
+            Brush.linearGradient(
+                listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.08f), Color.White.copy(alpha = 0.16f)),
+            )
+        } else {
+            Brush.linearGradient(
+                listOf(Color.Black.copy(alpha = 0.09f), Color.Black.copy(alpha = 0.04f), Color.Black.copy(alpha = 0.08f)),
+            )
+        }
     }
 
     Column(
@@ -110,8 +117,8 @@ fun BatteryShowcaseCard(
                     spotColor = Color.Black.copy(alpha = if (isDark) 0.45f else 0.10f),
                 )
                 .clip(heroShape)
-                .background(Color.White)
-                .border(width = 1.dp, brush = whiteBorderBrush, shape = heroShape)
+                .background(heroCardBg)
+                .border(width = 1.dp, brush = heroBorderBrush, shape = heroShape)
         } else {
             Modifier.fillMaxWidth()
         }

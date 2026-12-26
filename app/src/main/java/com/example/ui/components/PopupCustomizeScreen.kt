@@ -144,7 +144,7 @@ fun PopupCustomizeScreen(
         HeyMelodyCardMockPreview(
             deviceInfo = previewDevice,
             battery = previewBattery,
-            isDarkCard = false,
+            isDarkCard = isDark,
             showProductImages = settings.showProductImages,
             isPreviewBadge = true,
             isEdgeToEdgeSheet = false,
@@ -464,7 +464,9 @@ private fun MinimalSwitchRow(
 }
 
 /**
- * Clean floating rounded pure-white popup card matching the live WindowManager overlay:
+ * Clean floating rounded popup card matching the live WindowManager overlay:
+ * - Light mode: white card + black text & icons
+ * - Dark mode: deep obsidian black card + white text & icons
  * - Zero fake 2 earbuds while loading or on single-battery OS fallback
  * - Smooth animateContentSize morphing when active slots change
  */
@@ -472,7 +474,7 @@ private fun MinimalSwitchRow(
 fun HeyMelodyCardMockPreview(
     deviceInfo: SonyDeviceInfo,
     battery: BatteryState,
-    @Suppress("UNUSED_PARAMETER") isDarkCard: Boolean,
+    isDarkCard: Boolean,
     showProductImages: Boolean,
     @Suppress("UNUSED_PARAMETER") isPreviewBadge: Boolean,
     @Suppress("UNUSED_PARAMETER") onDismiss: () -> Unit,
@@ -481,8 +483,12 @@ fun HeyMelodyCardMockPreview(
     @Suppress("UNUSED_PARAMETER") isEdgeToEdgeSheet: Boolean = false,
 ) {
     val sheetShape = RoundedCornerShape(28.dp)
-    val textColor = ObsidianInk
-    val mutedText = Color(0xFF6E6E73)
+    val cardColor = if (isDarkCard) Color(0xFF111114) else Color.White
+    val borderColor = if (isDarkCard) Color(0x28FFFFFF) else Color(0x16000000)
+    val handleColor = if (isDarkCard) Color(0x38FFFFFF) else Color(0x22111114)
+    val textColor = if (isDarkCard) Color.White else ObsidianInk
+    val mutedText = if (isDarkCard) Color(0xFFA1A1A6) else Color(0xFF6E6E73)
+    val lowBatteryColor = if (isDarkCard) Color(0xFFFF6B6B) else BatteryLowCoral
     val cleanModel = remember(deviceInfo.displayName, deviceInfo.modelCode) {
         deviceInfo.displayName.replace(Regex("""^Sony\s+""", RegexOption.IGNORE_CASE), "").trim()
             .ifEmpty { deviceInfo.modelCode }
@@ -492,8 +498,8 @@ fun HeyMelodyCardMockPreview(
         modifier = modifier
             .fillMaxWidth()
             .clip(sheetShape)
-            .background(Color.White)
-            .border(1.dp, Color(0x16000000), sheetShape),
+            .background(cardColor)
+            .border(1.dp, borderColor, sheetShape),
     ) {
         Column(
             modifier = Modifier
@@ -509,7 +515,7 @@ fun HeyMelodyCardMockPreview(
                     .width(34.dp)
                     .height(4.dp)
                     .clip(RoundedCornerShape(2.dp))
-                    .background(Color(0x22111114)),
+                    .background(handleColor),
             )
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -693,7 +699,7 @@ fun HeyMelodyCardMockPreview(
                             fontWeight = FontWeight.Bold,
                             fontSize = 22.sp,
                         ),
-                        color = if (valid && level <= 15) BatteryLowCoral else if (valid) textColor else mutedText,
+                        color = if (valid && level <= 15) lowBatteryColor else if (valid) textColor else mutedText,
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
@@ -821,8 +827,7 @@ fun FloatingProductImage(
                 translationY = (entryY.value + idleFloatY) * density
                 rotationY = entryTilt.value + idleRotY
                 cameraDistance = 18f * density
-            }
-            .background(Color.White),
+            },
         contentAlignment = Alignment.Center,
     ) {
         Image(
