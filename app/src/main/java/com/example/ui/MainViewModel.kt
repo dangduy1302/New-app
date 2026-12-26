@@ -28,11 +28,15 @@ import com.example.data.PopupThemeMode
 import com.example.data.SettingsRepository
 import com.example.overlay.HeyMelodyOverlayManager
 import com.example.service.BudsMonitorService
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 data class PermissionStatus(
@@ -79,6 +83,12 @@ data class PairedDeviceInfo(
         get() = sonyInfo != null
 }
 
+private data class EnvSnapshot(
+    val permissions: PermissionStatus = PermissionStatus(),
+    val bluetoothEnabled: Boolean = false,
+    val pairedDevices: List<PairedDeviceInfo> = emptyList(),
+)
+
 data class MainUiState(
     val liveState: BudsLiveState = BudsLiveState(),
     val settings: PopupSettings = PopupSettings(),
@@ -95,19 +105,61 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val envTrigger = MutableStateFlow(0)
 
+    // Optimistic in-memory override so toggles/theme/chips respond in 0ms without waiting on DataStore I/O
+    private val optimisticSettings = MutableStateFlow<PopupSettings?>(null)
+
+    init {
+        viewModelScope.launch {
+            settingsRepository.settings.collect { persisted ->
+                // Clear optimistic override once persisted matches, or seed initial value immediately
+                val currentOpt = optimisticSettings.value
+                if (currentOpt == null || currentOpt == persisted) {
+                    optimisticSettings.value = persisted
+                }
+            }
+        }
+    }
+
+    // Runs expensive Bluetooth Binder + Reflection + Regex strictly on Dispatchers.IO and ONLY when envTrigger bumps
+    private val envSnapshotFlow: StateFlow<EnvSnapshot> = envTrigger
+        .map {
+            val perms = readPermissions()
+            val (btEnabled, bonded) = readBluetoothEnvironment(perms.hasBluetoothConnect)
+            EnvSnapshot(
+                permissions = perms,
+                bluetoothEnabled = btEnabled,
+                pairedDevices = bonded,
+            )
+        }
+        .flowOn(Dispatchers.IO)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = EnvSnapshot(),
+        )
+
+    private val effectiveSettingsFlow: StateFlow<PopupSettings> = combine(
+        settingsRepository.settings,
+        optimisticSettings,
+    ) { persisted, optimistic ->
+        optimistic ?: persisted
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = PopupSettings(),
+    )
+
     val uiState: StateFlow<MainUiState> = combine(
         BudsStateRepository.state,
-        settingsRepository.settings,
-        envTrigger,
-    ) { live, settings, _ ->
-        val perms = readPermissions()
-        val (btEnabled, bonded) = readBluetoothEnvironment(perms.hasBluetoothConnect)
+        effectiveSettingsFlow,
+        envSnapshotFlow,
+    ) { live, settings, env ->
         MainUiState(
             liveState = live,
             settings = settings,
-            permissions = perms,
-            bluetoothEnabled = btEnabled,
-            pairedDevices = bonded,
+            permissions = env.permissions,
+            bluetoothEnabled = env.bluetoothEnabled,
+            pairedDevices = env.pairedDevices,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -116,12 +168,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     fun refreshEnvironment() {
-        envTrigger.value += 1
+        envTrigger.update { it + 1 }
     }
 
     fun refreshAndGetPermissions(): PermissionStatus {
         val perms = readPermissions()
-        envTrigger.value += 1
+        envTrigger.update { it + 1 }
         return perms
     }
 
@@ -218,7 +270,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             refreshEnvironment()
             return
         }
-        viewModelScope.launch { settingsRepository.setMonitorEnabled(true) }
+        viewModelScope.launch(Dispatchers.IO) { settingsRepository.setMonitorEnabled(true) }
         val intent = Intent(appContext, BudsMonitorService::class.java)
         runCatching {
             ContextCompat.startForegroundService(appContext, intent)
@@ -228,7 +280,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun stopMonitorService() {
-        viewModelScope.launch { settingsRepository.setMonitorEnabled(false) }
+        viewModelScope.launch(Dispatchers.IO) { settingsRepository.setMonitorEnabled(false) }
         if (!uiState.value.liveState.serviceRunning) return
         val intent = Intent(appContext, BudsMonitorService::class.java).apply {
             action = BudsMonitorService.ACTION_STOP_SERVICE
@@ -252,6 +304,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 ContextCompat.startForegroundService(appContext, intent)
             }
         }
+        refreshEnvironment()
         return true
     }
 
@@ -274,6 +327,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 rightCharging = false,
                 case = 65,
                 caseCharging = true,
+                dualStatusReceived = true,
+                caseStatusReceived = true,
                 updatedAtMillis = System.currentTimeMillis(),
             )
         } else {
@@ -303,27 +358,55 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return true
     }
 
+    private inline fun updateSettingOptimistically(
+        crossinline transform: (PopupSettings) -> PopupSettings,
+        crossinline persist: suspend () -> Unit,
+    ) {
+        optimisticSettings.update { current ->
+            transform(current ?: uiState.value.settings)
+        }
+        viewModelScope.launch(Dispatchers.IO) { persist() }
+    }
+
     fun setThemeMode(mode: PopupThemeMode) {
-        viewModelScope.launch { settingsRepository.setThemeMode(mode) }
+        updateSettingOptimistically(
+            transform = { it.copy(themeMode = mode) },
+            persist = { settingsRepository.setThemeMode(mode) },
+        )
     }
 
     fun setAutoDismissSeconds(seconds: Int) {
-        viewModelScope.launch { settingsRepository.setAutoDismissSeconds(seconds) }
+        updateSettingOptimistically(
+            transform = { it.copy(autoDismissSeconds = seconds) },
+            persist = { settingsRepository.setAutoDismissSeconds(seconds) },
+        )
     }
 
     fun setPopupPosition(position: PopupPosition) {
-        viewModelScope.launch { settingsRepository.setPopupPosition(position) }
+        updateSettingOptimistically(
+            transform = { it.copy(position = position) },
+            persist = { settingsRepository.setPopupPosition(position) },
+        )
     }
 
     fun setAutoShowOnConnect(enabled: Boolean) {
-        viewModelScope.launch { settingsRepository.setAutoShowOnConnect(enabled) }
+        updateSettingOptimistically(
+            transform = { it.copy(autoShowOnConnect = enabled) },
+            persist = { settingsRepository.setAutoShowOnConnect(enabled) },
+        )
     }
 
     fun setShowProductImages(show: Boolean) {
-        viewModelScope.launch { settingsRepository.setShowProductImages(show) }
+        updateSettingOptimistically(
+            transform = { it.copy(showProductImages = show) },
+            persist = { settingsRepository.setShowProductImages(show) },
+        )
     }
 
     fun setPreviewModelCode(modelCode: String) {
-        viewModelScope.launch { settingsRepository.setPreviewModelCode(modelCode) }
+        updateSettingOptimistically(
+            transform = { it.copy(previewModelCode = modelCode) },
+            persist = { settingsRepository.setPreviewModelCode(modelCode) },
+        )
     }
 }

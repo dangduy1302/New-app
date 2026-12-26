@@ -8,10 +8,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.clickable
@@ -24,12 +28,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,10 +56,11 @@ import com.example.ui.components.HeyMelodyCardMockPreview
 import com.example.ui.theme.SonyBudsTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
- * Activity nền trong suốt dùng để hiển thị Popup Sony ngay trên màn hình khóa
+ * Activity nền trong suốt dùng để hiển thị thẻ Popup Sony nổi mượt mà ngay trên màn hình khóa
  * (do Android chặn TYPE_APPLICATION_OVERLAY hiển thị đè lên Keyguard từ Android 8+).
  */
 class LockScreenPopupActivity : ComponentActivity() {
@@ -76,13 +83,30 @@ class LockScreenPopupActivity : ComponentActivity() {
                 val liveState by BudsStateRepository.state.collectAsStateWithLifecycle()
                 val settings by settingsRepository.settings.collectAsStateWithLifecycle(initialValue = PopupSettings())
                 val dismissTick by BudsStateRepository.lockPopupDismissTick.collectAsStateWithLifecycle()
+                val scope = rememberCoroutineScope()
 
                 val isPreview = intent?.getBooleanExtra(EXTRA_IS_PREVIEW, false) ?: false
                 val overrideModel = intent?.getStringExtra(EXTRA_MODEL_CODE)
 
                 var visible by remember { mutableStateOf(false) }
+                var closing by remember { mutableStateOf(false) }
                 var dragOffsetY by remember { mutableFloatStateOf(0f) }
+                val smoothDragY by animateFloatAsState(
+                    targetValue = dragOffsetY,
+                    animationSpec = spring(dampingRatio = 0.85f, stiffness = 500f),
+                    label = "lock_drag_y",
+                )
                 val initialDismissTick = remember { dismissTick }
+
+                fun dismissSmoothly() {
+                    if (closing) return
+                    closing = true
+                    visible = false
+                    scope.launch {
+                        delay(220L)
+                        finishNoAnim()
+                    }
+                }
 
                 LaunchedEffect(Unit) {
                     visible = true
@@ -91,9 +115,7 @@ class LockScreenPopupActivity : ComponentActivity() {
                 // Tự đóng khi dịch vụ báo ngắt kết nối tai nghe
                 LaunchedEffect(dismissTick) {
                     if (dismissTick != initialDismissTick) {
-                        visible = false
-                        delay(150L)
-                        finishNoAnim()
+                        dismissSmoothly()
                     }
                 }
 
@@ -102,9 +124,7 @@ class LockScreenPopupActivity : ComponentActivity() {
                     val cfg = settingsRepository.settings.first()
                     if (cfg.autoDismissSeconds > 0) {
                         delay(cfg.autoDismissSeconds * 1000L)
-                        visible = false
-                        delay(150L)
-                        finishNoAnim()
+                        dismissSmoothly()
                     }
                 }
 
@@ -119,7 +139,14 @@ class LockScreenPopupActivity : ComponentActivity() {
                     liveState.battery
                 } else if (isPreview) {
                     if (deviceInfo.formFactor == SonyFormFactor.TRUE_WIRELESS) {
-                        BatteryState(left = 88, right = 92, case = 65, caseCharging = true)
+                        BatteryState(
+                            left = 88,
+                            right = 92,
+                            case = 65,
+                            caseCharging = true,
+                            dualStatusReceived = true,
+                            caseStatusReceived = true,
+                        )
                     } else {
                         BatteryState(single = 84)
                     }
@@ -139,28 +166,37 @@ class LockScreenPopupActivity : ComponentActivity() {
                     Alignment.BottomCenter
                 }
 
+                val enterEase = remember { CubicBezierEasing(0.18f, 1f, 0.3f, 1f) }
+                val exitEase = remember { CubicBezierEasing(0.4f, 0f, 1f, 1f) }
+
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
+                        .safeDrawingPadding()
+                        .navigationBarsPadding()
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
-                        ) {
-                            visible = false
-                            finishNoAnim()
-                        },
+                        ) { dismissSmoothly() }
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
                     contentAlignment = alignment,
                 ) {
                     AnimatedVisibility(
                         visible = visible,
                         enter = slideInVertically(
-                            animationSpec = tween(120, easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 1f, 0.35f, 1f)),
-                            initialOffsetY = { it / 4 },
-                        ) + fadeIn(tween(80)),
+                            animationSpec = tween(260, easing = enterEase),
+                            initialOffsetY = { it / 3 },
+                        ) + scaleIn(
+                            animationSpec = tween(260, easing = enterEase),
+                            initialScale = 0.95f,
+                        ) + fadeIn(tween(220)),
                         exit = slideOutVertically(
-                            animationSpec = tween(120),
+                            animationSpec = tween(210, easing = exitEase),
                             targetOffsetY = { it / 2 },
-                        ) + fadeOut(tween(100)),
+                        ) + scaleOut(
+                            animationSpec = tween(210, easing = exitEase),
+                            targetScale = 0.96f,
+                        ) + fadeOut(tween(180)),
                     ) {
                         HeyMelodyCardMockPreview(
                             deviceInfo = deviceInfo,
@@ -168,11 +204,8 @@ class LockScreenPopupActivity : ComponentActivity() {
                             isDarkCard = isDarkCard,
                             showProductImages = settings.showProductImages,
                             isPreviewBadge = isPreview,
-                            isEdgeToEdgeSheet = true,
-                            onDismiss = {
-                                visible = false
-                                finishNoAnim()
-                            },
+                            isEdgeToEdgeSheet = false,
+                            onDismiss = { dismissSmoothly() },
                             onOpenDetails = {
                                 startActivity(
                                     Intent(this@LockScreenPopupActivity, MainActivity::class.java).apply {
@@ -182,14 +215,14 @@ class LockScreenPopupActivity : ComponentActivity() {
                                 finishNoAnim()
                             },
                             modifier = Modifier
+                                .widthIn(max = 420.dp)
                                 .fillMaxWidth()
-                                .offset { IntOffset(0, dragOffsetY.roundToInt()) }
+                                .offset { IntOffset(0, smoothDragY.roundToInt()) }
                                 .pointerInput(Unit) {
                                     detectVerticalDragGestures(
                                         onDragEnd = {
-                                            if (dragOffsetY > 120f) {
-                                                visible = false
-                                                finishNoAnim()
+                                            if (dragOffsetY > 110f) {
+                                                dismissSmoothly()
                                             } else {
                                                 dragOffsetY = 0f
                                             }

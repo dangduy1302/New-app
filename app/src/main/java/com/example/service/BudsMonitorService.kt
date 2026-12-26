@@ -43,10 +43,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -69,8 +73,10 @@ class BudsMonitorService : Service() {
         private const val POPUP_CHANNEL_ID = "sony_buds_lockscreen_popup"
         private const val NOTIFICATION_ID = 1001
         private const val POPUP_NOTIFICATION_ID = 1002
-        private const val POPUP_DEBOUNCE_MS = 3_500L
-        private const val CONNECT_WAKELOCK_MS = 3_000L
+        private const val POPUP_DEBOUNCE_MS = 4_000L
+        private const val CONNECT_WAKELOCK_MS = 5_000L
+        private const val POPUP_BATTERY_WAIT_MS = 700L
+        private const val ACK_WAIT_TIMEOUT_MS = 220L
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -98,14 +104,33 @@ class BudsMonitorService : Service() {
     @Volatile
     private var lastPopupElapsedMs: Long = 0L
 
+    @Volatile
+    private var lastOsBatteryLevel: Int = -1
+
+    @Volatile
+    private var lastOsBatteryAddress: String? = null
+
+    @Volatile
+    private var currentBattery = BatteryState()
+
+    @Volatile
+    private var activeDeviceInfo: SonyDeviceInfo? = null
+
+    @Volatile
+    private var popupShownInCurrentSession = false
+
+    @Volatile
+    private var nextSeq = 1
+
     private val cachedUuidByAddress = ConcurrentHashMap<String, UUID>()
     private val cachedSonyInfoByAddress = ConcurrentHashMap<String, SonyDeviceInfo>()
 
+    private val commandMutex = Mutex()
+    private var ackChannel = Channel<Int>(Channel.CONFLATED)
+
     private var connectionJob: Job? = null
     private var pollingJob: Job? = null
-    private var currentBattery = BatteryState()
-    private var activeDeviceInfo: SonyDeviceInfo? = null
-    private var popupShownInCurrentSession = false
+    private var popupDelayJob: Job? = null
     private var bluetoothReceiverRegistered = false
     private var startedForeground = false
 
@@ -114,27 +139,23 @@ class BudsMonitorService : Service() {
             when (intent.action) {
                 BluetoothDevice.ACTION_ACL_CONNECTED -> {
                     val device = extractDevice(intent) ?: return
-                    handleDeviceConnectedFast(device, startRfcommImmediately = true)
+                    handleDeviceConnectedFast(device)
                 }
                 BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED,
                 BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED -> {
                     val profileState = intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1)
                     val device = extractDevice(intent) ?: return
-                    when (profileState) {
-                        // STATE_CONNECTING fires 200-600ms earlier than STATE_CONNECTED on most earbuds
-                        BluetoothProfile.STATE_CONNECTING -> {
-                            handleDeviceConnectedFast(device, startRfcommImmediately = false)
-                        }
-                        BluetoothProfile.STATE_CONNECTED -> {
-                            handleDeviceConnectedFast(device, startRfcommImmediately = true)
-                        }
+                    if (profileState == BluetoothProfile.STATE_CONNECTING ||
+                        profileState == BluetoothProfile.STATE_CONNECTED
+                    ) {
+                        handleDeviceConnectedFast(device)
                     }
                 }
                 ACTION_BT_BATTERY_LEVEL_CHANGED -> {
                     val device = extractDevice(intent) ?: return
                     val level = intent.getIntExtra(EXTRA_BT_BATTERY_LEVEL, -1)
                     if (level in 0..100) {
-                        handleOsBatteryFallback(device, level)
+                        handleOsBatteryFallback(device, level, forceApplyForTws = false)
                     }
                 }
                 BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
@@ -169,46 +190,101 @@ class BudsMonitorService : Service() {
         }
     }
 
-    private fun handleDeviceConnectedFast(device: BluetoothDevice, startRfcommImmediately: Boolean) {
+    private fun readOsBatteryLevelReflection(device: BluetoothDevice): Int {
+        return runCatching {
+            val method = device.javaClass.getMethod("getBatteryLevel")
+            (method.invoke(device) as? Int)?.takeIf { it in 0..100 } ?: -1
+        }.getOrDefault(-1)
+    }
+
+    private fun handleDeviceConnectedFast(device: BluetoothDevice) {
         val info = identifySonyHeadphone(device) ?: return
         acquireConnectWakeLock()
 
         val address = device.address
-        val now = SystemClock.elapsedRealtime()
-        val isDuplicatePopup = address == lastPopupAddress && (now - lastPopupElapsedMs) < POPUP_DEBOUNCE_MS
+        val isNewDeviceSession = connectingAddress != address || activeDeviceInfo == null
 
-        if (activeDeviceInfo == null || connectingAddress != address) {
+        if (isNewDeviceSession) {
             activeDeviceInfo = info
             currentBattery = BatteryState()
+            lastOsBatteryLevel = -1
+            lastOsBatteryAddress = address
             popupShownInCurrentSession = false
             BudsStateRepository.setConnecting(info, address)
         }
 
-        // Launch popup immediately on the very first signal (0ms delay)
-        if (latestSettings.autoShowOnConnect && !isDuplicatePopup && !popupShownInCurrentSession) {
-            popupShownInCurrentSession = true
-            lastPopupAddress = address
-            lastPopupElapsedMs = now
-            presentPopupSmart(info, currentBattery, isPreview = false)
+        // Check Android OS cached battery immediately (0ms for WH/WI/ULT, fallback for WF if RFCOMM fails)
+        val osLevel = readOsBatteryLevelReflection(device)
+        if (osLevel in 0..100) {
+            handleOsBatteryFallback(device, osLevel, forceApplyForTws = false)
         }
 
-        if (!startRfcommImmediately) return
+        // Schedule smart popup wait: shows IMMEDIATELY once real battery arrives,
+        // or after 700ms so user is never left waiting with no popup.
+        schedulePopupOnConnect(address, info)
+
+        // Start RFCOMM right away on the earliest signal (STATE_CONNECTING / ACL_CONNECTED / STATE_CONNECTED)
         if (connectingAddress == address && activeSocket?.isConnected == true) return
         if (connectingAddress == address && connectionJob?.isActive == true) return
 
         connectToDevice(device, info, retries = 6)
     }
 
+    private fun schedulePopupOnConnect(address: String, info: SonyDeviceInfo) {
+        if (!latestSettings.autoShowOnConnect || popupShownInCurrentSession) return
+        val now = SystemClock.elapsedRealtime()
+        val isDuplicatePopup = address == lastPopupAddress && (now - lastPopupElapsedMs) < POPUP_DEBOUNCE_MS
+        if (isDuplicatePopup) return
+
+        // If we already have complete battery data (e.g. single-battery OS level), show right away!
+        val readyNow = if (info.formFactor == SonyFormFactor.TRUE_WIRELESS) {
+            currentBattery.dualStatusReceived && currentBattery.caseStatusReceived
+        } else {
+            currentBattery.primarySingleLevel in 0..100
+        }
+        if (readyNow) {
+            popupDelayJob?.cancel()
+            fireConnectPopupNow(address, info, currentBattery)
+            return
+        }
+
+        if (popupDelayJob?.isActive == true) return
+        popupDelayJob = serviceScope.launch {
+            delay(POPUP_BATTERY_WAIT_MS)
+            val currentInfo = activeDeviceInfo ?: info
+            if (!popupShownInCurrentSession && latestSettings.autoShowOnConnect && connectingAddress == address) {
+                fireConnectPopupNow(address, currentInfo, currentBattery)
+            }
+        }
+    }
+
+    private fun fireConnectPopupNow(address: String, info: SonyDeviceInfo, battery: BatteryState) {
+        if (popupShownInCurrentSession) return
+        popupShownInCurrentSession = true
+        lastPopupAddress = address
+        lastPopupElapsedMs = SystemClock.elapsedRealtime()
+        presentPopupSmart(info, battery, isPreview = false)
+    }
+
     /**
-     * Uses Android's fast HFP BATTERY_LEVEL_CHANGED broadcast as an immediate fallback
-     * so single-battery headphones (or earbuds while RFCOMM is handshaking) show real % ASAP.
+     * Uses Android's fast HFP BATTERY_LEVEL_CHANGED / getBatteryLevel() as an immediate level for
+     * single-battery headphones, and stores it for TWS ONLY as a last-resort fallback if RFCOMM fails.
      */
-    private fun handleOsBatteryFallback(device: BluetoothDevice, osLevel: Int) {
+    private fun handleOsBatteryFallback(
+        device: BluetoothDevice,
+        osLevel: Int,
+        forceApplyForTws: Boolean,
+    ) {
         val info = identifySonyHeadphone(device) ?: return
+        lastOsBatteryLevel = osLevel
+        lastOsBatteryAddress = device.address
+
         // Never overwrite detailed RFCOMM readings once they arrive
-        if (currentBattery.hasAnyData) return
-        // Only apply single HFP level for single-battery headphones so we never fake a 2nd earbud
-        if (info.formFactor == SonyFormFactor.TRUE_WIRELESS) return
+        if (currentBattery.hasAnyEarbudOrCase) return
+
+        if (info.formFactor == SonyFormFactor.TRUE_WIRELESS && !forceApplyForTws) {
+            return
+        }
 
         val fallback = currentBattery.copy(
             single = osLevel,
@@ -216,8 +292,15 @@ class BudsMonitorService : Service() {
         )
         currentBattery = fallback
         BudsStateRepository.updateBattery(fallback)
-        if (overlayManager.isShowing) {
-            overlayManager.showOrUpdate(info, fallback, latestSettings, isPreview = false)
+        updateNotification(formatNotificationBattery(info, fallback))
+
+        if (latestSettings.autoShowOnConnect) {
+            if (!popupShownInCurrentSession) {
+                popupDelayJob?.cancel()
+                fireConnectPopupNow(device.address, info, fallback)
+            } else if (overlayManager.isShowing) {
+                overlayManager.showOrUpdate(info, fallback, latestSettings, isPreview = false)
+            }
         }
     }
 
@@ -314,7 +397,7 @@ class BudsMonitorService : Service() {
                 val socket = activeSocket
                 if (socket != null && socket.isConnected) {
                     serviceScope.launch {
-                        requestBatteryOnce(socket, activeDeviceInfo?.formFactor)
+                        requestBatteryStopAndWait(socket, activeDeviceInfo?.formFactor, forceAll = true)
                     }
                 } else {
                     checkAlreadyConnectedDevice()
@@ -339,6 +422,8 @@ class BudsMonitorService : Service() {
                 rightCharging = false,
                 case = 65,
                 caseCharging = true,
+                dualStatusReceived = true,
+                caseStatusReceived = true,
                 updatedAtMillis = System.currentTimeMillis(),
             )
         } else {
@@ -387,10 +472,8 @@ class BudsMonitorService : Service() {
             putExtra(LockScreenPopupActivity.EXTRA_MODEL_CODE, deviceInfo.modelCode)
         }
 
-        // Launch directly for lowest latency when allowed
         runCatching { startActivity(popupIntent) }
 
-        // Full-screen intent fallback for Android 14-16 Keyguard
         val fullScreenPending = PendingIntent.getActivity(
             this,
             POPUP_NOTIFICATION_ID,
@@ -429,7 +512,12 @@ class BudsMonitorService : Service() {
 
             val match = findConnectedSonyDevice(btManager, adapter)
             if (match != null) {
-                connectToDevice(match.first, match.second, retries = 3)
+                val (device, info) = match
+                val osLevel = readOsBatteryLevelReflection(device)
+                if (osLevel in 0..100) {
+                    handleOsBatteryFallback(device, osLevel, forceApplyForTws = false)
+                }
+                connectToDevice(device, info, retries = 4)
             }
         }
     }
@@ -489,13 +577,16 @@ class BudsMonitorService : Service() {
 
     private fun connectToDevice(device: BluetoothDevice, initialInfo: SonyDeviceInfo, retries: Int) {
         val mySession = ++sessionCounter
+        val isSameAddress = connectingAddress == device.address
         connectingAddress = device.address
         connectionJob?.cancel()
         pollingJob?.cancel()
         activeDeviceInfo = initialInfo
 
         connectionJob = serviceScope.launch {
-            BudsStateRepository.setConnecting(initialInfo, device.address)
+            if (!isSameAddress || !currentBattery.hasAnyData) {
+                BudsStateRepository.setConnecting(initialInfo, device.address)
+            }
             updateNotification("Đang kết nối ${initialInfo.displayName}…")
 
             val adapter = (getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
@@ -507,7 +598,6 @@ class BudsMonitorService : Service() {
                 cachedUuid = cachedUuidByAddress[device.address],
             )
 
-            // Only cancel discovery if actually scanning (saves Binder overhead)
             if (runCatching { adapter?.isDiscovering == true }.getOrDefault(false)) {
                 runCatching { adapter?.cancelDiscovery() }
             }
@@ -515,42 +605,93 @@ class BudsMonitorService : Service() {
             for (attempt in 0 until retries) {
                 if (mySession != sessionCounter || !isActive) return@launch
                 if (attempt > 0) {
-                    delay(if (attempt == 1) 240L else 520L)
+                    delay(if (attempt == 1) 250L else 550L)
                 }
 
                 for (uuid in prioritizedUuids) {
                     if (mySession != sessionCounter || !isActive) return@launch
-                    var socket: BluetoothSocket? = null
-                    try {
-                        socket = device.createRfcommSocketToServiceRecord(uuid)
-                        socket.connect()
+                    val socket = tryOpenRfcommSocket(device, uuid, useInsecure = false)
+                        ?: if (attempt >= 1) tryOpenRfcommSocket(device, uuid, useInsecure = true) else null
+                    if (socket != null) {
                         cachedUuidByAddress[device.address] = uuid
                         activeSocket = socket
                         BudsStateRepository.setConnected(initialInfo, device.address)
-                        runSession(socket, device.name, initialInfo, mySession, device.address)
-                        return@launch
-                    } catch (_: IOException) {
-                        runCatching { socket?.close() }
-                    } catch (_: SecurityException) {
-                        BudsStateRepository.setError("Thiếu quyền Bluetooth để kết nối RFCOMM.")
+                        runSession(socket, device, initialInfo, mySession, device.address)
                         return@launch
                     }
                 }
             }
 
+            // All RFCOMM attempts failed (e.g. Sony Sound Connect owns the channel):
+            // Fall back to real OS Bluetooth battery level so the user still sees accurate %
+            // (without faking 2 earbuds for True Wireless).
             if (mySession == sessionCounter) {
-                connectingAddress = null
-                BudsStateRepository.setDisconnected(
-                    "Không mở được kênh RFCOMM với ${initialInfo.displayName} (hãy tạm đóng Sony Sound Connect nếu đang chạy)."
-                )
-                updateNotification("Đang chờ kết nối tai nghe Sony")
+                val osLevel = readOsBatteryLevelReflection(device)
+                    .takeIf { it in 0..100 }
+                    ?: lastOsBatteryLevel.takeIf { it in 0..100 && lastOsBatteryAddress == device.address }
+                    ?: -1
+                if (osLevel in 0..100) {
+                    handleOsBatteryFallback(device, osLevel, forceApplyForTws = true)
+                    BudsStateRepository.setConnected(initialInfo, device.address)
+                } else {
+                    connectingAddress = null
+                    BudsStateRepository.setDisconnected(
+                        "Không đọc được pin từ ${initialInfo.displayName} (hãy tạm đóng Sony Sound Connect nếu đang chạy)."
+                    )
+                    updateNotification("Đang chờ kết nối tai nghe Sony")
+                }
             }
         }
     }
 
+    private fun tryOpenRfcommSocket(
+        device: BluetoothDevice,
+        uuid: UUID,
+        useInsecure: Boolean,
+    ): BluetoothSocket? {
+        var socket: BluetoothSocket? = null
+        return try {
+            socket = if (useInsecure) {
+                device.createInsecureRfcommSocketToServiceRecord(uuid)
+            } else {
+                device.createRfcommSocketToServiceRecord(uuid)
+            }
+            socket.connect()
+            socket
+        } catch (_: IOException) {
+            runCatching { socket?.close() }
+            null
+        } catch (_: SecurityException) {
+            runCatching { socket?.close() }
+            null
+        }
+    }
+
+    private suspend fun sendCommandAndWaitAck(
+        socket: BluetoothSocket,
+        cmd: SonyProtocol.RawCommand,
+    ): Boolean = commandMutex.withLock {
+        if (!socket.isConnected) return false
+        // Drain any stale ACKs
+        while (ackChannel.tryReceive().isSuccess) Unit
+
+        val seq = nextSeq and 1
+        nextSeq = (seq + 1) and 1
+        val frame = SonyProtocol.build(cmd.type, seq, cmd.payload)
+        return runCatching {
+            val out = socket.outputStream
+            out.write(frame)
+            out.flush()
+            withTimeoutOrNull(ACK_WAIT_TIMEOUT_MS) {
+                ackChannel.receive()
+                true
+            } ?: false
+        }.getOrDefault(false)
+    }
+
     private suspend fun runSession(
         socket: BluetoothSocket,
-        rawBtName: String?,
+        device: BluetoothDevice,
         initialInfo: SonyDeviceInfo,
         mySession: Int,
         address: String,
@@ -559,30 +700,47 @@ class BudsMonitorService : Service() {
         val inp = socket.inputStream
         var resolvedInfo = initialInfo
 
-        out.write(SonyProtocol.init())
-        out.flush()
+        ackChannel = Channel(Channel.CONFLATED)
+        nextSeq = 1
 
-        var requested = false
+        // Kick off session handshake (seq = 0)
+        runCatching {
+            out.write(SonyProtocol.init(seq = 0))
+            out.flush()
+        }
+
+        // Start serialized ACK-synchronized query job concurrently with read loop so reads never block!
+        val initialQueryJob = serviceScope.launch {
+            // Wait briefly for init ACK from headset
+            withTimeoutOrNull(350L) { ackChannel.receive() }
+            if (mySession != sessionCounter || !isActive || !socket.isConnected) return@launch
+
+            requestBatteryStopAndWait(socket, resolvedInfo.formFactor, forceAll = false)
+
+            // Query real firmware model name after battery so battery shows up FIRST
+            sendCommandAndWaitAck(socket, SonyProtocol.deviceInfoModelCommand())
+        }
+
         pollingJob?.cancel()
         pollingJob = serviceScope.launch {
             while (mySession == sessionCounter && isActive && socket.isConnected) {
-                delay(30_000L)
-                requestBatteryOnce(socket, activeDeviceInfo?.formFactor)
+                delay(20_000L)
+                requestBatteryStopAndWait(socket, activeDeviceInfo?.formFactor, forceAll = true)
             }
         }
 
         while (mySession == sessionCounter && serviceScope.isActive) {
             val frame = SonyProtocol.readFrame(inp) ?: break
-            if (frame.type != SonyProtocol.TYPE_ACK && frame.type != -1) {
-                out.write(SonyProtocol.ack(frame.seq))
-                out.flush()
+
+            if (frame.type == SonyProtocol.TYPE_ACK) {
+                ackChannel.trySend(frame.seq)
+                continue
             }
-            if (!requested) {
-                requested = true
-                // Immediately burst battery commands + firmware model query
-                requestBatteryOnce(socket, resolvedInfo.formFactor)
+
+            // Always ACK non-ACK frames cleanly so Sony headset keeps sending status & battery updates
+            if (frame.type != -1) {
                 runCatching {
-                    out.write(SonyProtocol.deviceInfoModelRequest(1))
+                    out.write(SonyProtocol.ack(frame.seq))
                     out.flush()
                 }
             }
@@ -590,7 +748,7 @@ class BudsMonitorService : Service() {
             val firmwareModel = SonyProtocol.parseModelName(frame.payload)
             if (firmwareModel != null) {
                 val upgraded = SonyDeviceCatalog.identify(
-                    rawName = rawBtName,
+                    rawName = device.name,
                     hasSonyUuid = true,
                     firmwareModelName = firmwareModel,
                 )
@@ -621,36 +779,65 @@ class BudsMonitorService : Service() {
                 BudsStateRepository.updateBattery(updated)
                 updateNotification(formatNotificationBattery(currentInfo, updated))
 
-                if (latestSettings.autoShowOnConnect && (!popupShownInCurrentSession || overlayManager.isShowing)) {
-                    popupShownInCurrentSession = true
-                    presentPopupSmart(currentInfo, updated, isPreview = false)
+                if (latestSettings.autoShowOnConnect) {
+                    val readyToPop = if (currentInfo.formFactor == SonyFormFactor.TRUE_WIRELESS) {
+                        updated.dualStatusReceived || updated.hasAnyEarbudOrCase
+                    } else {
+                        updated.primarySingleLevel in 0..100
+                    }
+
+                    if (!popupShownInCurrentSession && readyToPop) {
+                        popupDelayJob?.cancel()
+                        fireConnectPopupNow(address, currentInfo, updated)
+                    } else if (overlayManager.isShowing) {
+                        overlayManager.showOrUpdate(
+                            deviceInfo = currentInfo,
+                            battery = updated,
+                            settings = latestSettings,
+                            isPreview = false,
+                        )
+                    }
                 }
             }
         }
 
+        initialQueryJob.cancel()
         if (mySession == sessionCounter) {
             closeConnection("Mất kết nối RFCOMM với tai nghe Sony")
         }
     }
 
-    private suspend fun requestBatteryOnce(socket: BluetoothSocket, formFactor: SonyFormFactor?) {
+    private suspend fun requestBatteryStopAndWait(
+        socket: BluetoothSocket,
+        formFactor: SonyFormFactor?,
+        forceAll: Boolean,
+    ) {
         val preferSingle = formFactor == SonyFormFactor.OVER_EAR || formFactor == SonyFormFactor.NECKBAND
-        runCatching {
-            val out = socket.outputStream
-            SonyProtocol.batteryRequests(1, preferSingle = preferSingle).forEach { cmd ->
-                out.write(cmd)
-                out.flush()
-                delay(8L)
+        val commands = SonyProtocol.batteryCommandSpecs(preferSingle = preferSingle)
+        for (cmd in commands) {
+            if (!socket.isConnected) return
+            // Stop early as soon as we already got the readings we need for this device type
+            if (!forceAll) {
+                val done = if (preferSingle) {
+                    currentBattery.single in 0..100
+                } else {
+                    currentBattery.dualStatusReceived && currentBattery.caseStatusReceived
+                }
+                if (done) return
             }
+            sendCommandAndWaitAck(socket, cmd)
         }
     }
 
     private fun closeConnection(reason: String) {
+        popupDelayJob?.cancel()
         pollingJob?.cancel()
         connectionJob?.cancel()
         connectingAddress = null
         lastPopupAddress = null
         lastPopupElapsedMs = 0L
+        lastOsBatteryLevel = -1
+        lastOsBatteryAddress = null
         runCatching { activeSocket?.close() }
         activeSocket = null
         currentBattery = BatteryState()
@@ -668,6 +855,7 @@ class BudsMonitorService : Service() {
                 if (bat.left in 0..100) add("L ${bat.left}%")
                 if (bat.case in 0..100) add("Hộp ${bat.case}%")
                 if (bat.right in 0..100) add("R ${bat.right}%")
+                if (isEmpty() && bat.single in 0..100) add("Pin ${bat.single}%")
             }
             if (parts.isEmpty()) info.displayName else "${info.displayName}: ${parts.joinToString(" • ")}"
         } else {

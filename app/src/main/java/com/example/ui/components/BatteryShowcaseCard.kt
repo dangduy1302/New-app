@@ -1,5 +1,8 @@
 package com.example.ui.components
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -17,9 +20,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,6 +63,7 @@ fun BatteryShowcaseCard(
     val detected = liveState.detectedDevice
     val formFactor = detected?.formFactor ?: SonyFormFactor.TRUE_WIRELESS
     val modelKey = detected?.modelCode ?: "XM4"
+    val bat = liveState.battery
 
     val statusDotColor = when {
         isConnected -> if (isDark) Color(0xFF66BB6A) else SonyChargingGreen
@@ -72,21 +78,28 @@ fun BatteryShowcaseCard(
         else -> "Đang tắt"
     }
 
-    val timeLabel = if (liveState.battery.updatedAtMillis > 0L) {
-        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(liveState.battery.updatedAtMillis))
-    } else {
-        null
+    val timeLabel = remember(bat.updatedAtMillis) {
+        if (bat.updatedAtMillis > 0L) {
+            SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(bat.updatedAtMillis))
+        } else {
+            null
+        }
     }
 
     val heroPrimary = if (showProductImages) Color(0xFF111114) else MaterialTheme.colorScheme.onSurface
     val heroMuted = if (showProductImages) Color(0xFF6E6E73) else MaterialTheme.colorScheme.onSurfaceVariant
     val heroShape = RoundedCornerShape(28.dp)
 
+    val whiteBorderBrush = remember {
+        Brush.linearGradient(
+            listOf(Color.White, Color.White.copy(alpha = 0.55f), Color.White.copy(alpha = 0.85f)),
+        )
+    }
+
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Unified Liquid Glass hero card (stays seamless pure white when product renders are shown)
         val cardModifier = if (showProductImages) {
             Modifier
                 .fillMaxWidth()
@@ -98,13 +111,7 @@ fun BatteryShowcaseCard(
                 )
                 .clip(heroShape)
                 .background(Color.White)
-                .border(
-                    width = 1.dp,
-                    brush = Brush.linearGradient(
-                        listOf(Color.White, Color.White.copy(alpha = 0.55f), Color.White.copy(alpha = 0.85f)),
-                    ),
-                    shape = heroShape,
-                )
+                .border(width = 1.dp, brush = whiteBorderBrush, shape = heroShape)
         } else {
             Modifier.fillMaxWidth()
         }
@@ -113,6 +120,9 @@ fun BatteryShowcaseCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .animateContentSize(
+                        animationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow),
+                    )
                     .padding(horizontal = 20.dp, vertical = 22.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -147,54 +157,145 @@ fun BatteryShowcaseCard(
                     )
                 }
 
-                if (showProductImages) {
-                    Spacer(modifier = Modifier.height(14.dp))
-                    if (formFactor == SonyFormFactor.TRUE_WIRELESS) {
-                        val showLeft = liveState.battery.showLeftSlot
-                        val showCase = liveState.battery.showCaseSlot
-                        val showRight = liveState.battery.showRightSlot
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                        ) {
-                            if (showLeft) {
-                                FloatingProductImage(
-                                    animKey = "dash_${modelKey}_L",
-                                    drawableRes = R.drawable.img_xm4_left_bud,
-                                    contentDesc = stringResource(R.string.cd_left_bud),
-                                    height = 88.dp,
-                                    delayMs = 0L,
-                                    reversePhase = false,
-                                    modifier = Modifier.weight(1f),
+                Spacer(modifier = Modifier.height(14.dp))
+
+                if (formFactor == SonyFormFactor.TRUE_WIRELESS) {
+                    when {
+                        // Connected/connecting without RFCOMM data yet -> show clean waiting hint (no fake 2 buds)
+                        (isConnecting || isConnected) && !bat.hasAnyEarbudOrCase && !bat.isSingleFallbackOnly -> {
+                            Row(
+                                modifier = Modifier.padding(vertical = 18.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = heroMuted,
                                 )
-                            }
-                            if (showCase) {
-                                FloatingProductImage(
-                                    animKey = "dash_${modelKey}_CASE",
-                                    drawableRes = R.drawable.img_xm4_case,
-                                    contentDesc = stringResource(R.string.cd_charging_case),
-                                    height = 104.dp,
-                                    delayMs = if (showLeft) 70L else 0L,
-                                    reversePhase = false,
-                                    isCase = true,
-                                    modifier = Modifier.weight(1.18f),
-                                )
-                            }
-                            if (showRight) {
-                                val rDelay = (if (showLeft) 70L else 0L) + (if (showCase) 70L else 0L)
-                                FloatingProductImage(
-                                    animKey = "dash_${modelKey}_R",
-                                    drawableRes = R.drawable.img_xm4_right_bud,
-                                    contentDesc = stringResource(R.string.cd_right_bud),
-                                    height = 88.dp,
-                                    delayMs = rDelay,
-                                    reversePhase = true,
-                                    modifier = Modifier.weight(1f),
+                                Text(
+                                    text = "Đang đọc mức pin…",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = heroMuted,
                                 )
                             }
                         }
-                    } else {
+
+                        // OS single-battery fallback when RFCOMM is busy -> show 1 unified device level
+                        bat.isSingleFallbackOnly -> {
+                            if (showProductImages) {
+                                FloatingProductImage(
+                                    animKey = "dash_${modelKey}_FALLBACK",
+                                    drawableRes = R.drawable.img_xm4_case,
+                                    contentDesc = stringResource(R.string.cd_charging_case),
+                                    height = 98.dp,
+                                    delayMs = 0L,
+                                    reversePhase = false,
+                                    isCase = true,
+                                    modifier = Modifier.size(98.dp),
+                                )
+                                Spacer(modifier = Modifier.height(12.dp))
+                            }
+                            MinimalBatteryColumn(
+                                label = "Tai nghe",
+                                level = bat.single,
+                                isCharging = bat.singleCharging,
+                                textColor = heroPrimary,
+                                mutedText = heroMuted,
+                            )
+                        }
+
+                        // Disconnected idle showcase OR real active slot(s) only!
+                        else -> {
+                            val showLeft = if (!bat.hasAnyData) true else bat.showLeftSlot
+                            val showCase = if (!bat.hasAnyData) true else bat.showCaseSlot
+                            val showRight = if (!bat.hasAnyData) true else bat.showRightSlot
+                            val activeCount = (if (showLeft) 1 else 0) + (if (showCase) 1 else 0) + (if (showRight) 1 else 0)
+
+                            if (showProductImages && activeCount > 0) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                ) {
+                                    if (showLeft) {
+                                        FloatingProductImage(
+                                            animKey = "dash_${modelKey}_L",
+                                            drawableRes = R.drawable.img_xm4_left_bud,
+                                            contentDesc = stringResource(R.string.cd_left_bud),
+                                            height = if (activeCount == 1) 96.dp else 86.dp,
+                                            delayMs = 0L,
+                                            reversePhase = false,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                    if (showCase) {
+                                        FloatingProductImage(
+                                            animKey = "dash_${modelKey}_CASE",
+                                            drawableRes = R.drawable.img_xm4_case,
+                                            contentDesc = stringResource(R.string.cd_charging_case),
+                                            height = if (activeCount == 1) 104.dp else 100.dp,
+                                            delayMs = if (showLeft) 50L else 0L,
+                                            reversePhase = false,
+                                            isCase = true,
+                                            modifier = Modifier.weight(if (activeCount == 1) 1f else 1.18f),
+                                        )
+                                    }
+                                    if (showRight) {
+                                        val rDelay = (if (showLeft) 50L else 0L) + (if (showCase) 50L else 0L)
+                                        FloatingProductImage(
+                                            animKey = "dash_${modelKey}_R",
+                                            drawableRes = R.drawable.img_xm4_right_bud,
+                                            contentDesc = stringResource(R.string.cd_right_bud),
+                                            height = if (activeCount == 1) 96.dp else 86.dp,
+                                            delayMs = rDelay,
+                                            reversePhase = true,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(14.dp))
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                if (showLeft) {
+                                    MinimalBatteryColumn(
+                                        label = "Trái",
+                                        level = bat.left,
+                                        isCharging = bat.leftCharging,
+                                        textColor = heroPrimary,
+                                        mutedText = heroMuted,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                if (showCase) {
+                                    MinimalBatteryColumn(
+                                        label = "Hộp sạc",
+                                        level = bat.case,
+                                        isCharging = bat.caseCharging,
+                                        textColor = heroPrimary,
+                                        mutedText = heroMuted,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                if (showRight) {
+                                    MinimalBatteryColumn(
+                                        label = "Phải",
+                                        level = bat.right,
+                                        isCharging = bat.rightCharging,
+                                        textColor = heroPrimary,
+                                        mutedText = heroMuted,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    if (showProductImages) {
                         Box(
                             modifier = Modifier.fillMaxWidth(),
                             contentAlignment = Alignment.Center,
@@ -203,59 +304,17 @@ fun BatteryShowcaseCard(
                                 animKey = "dash_${modelKey}_SINGLE",
                                 drawableRes = R.drawable.img_sony_over_ear,
                                 contentDesc = stringResource(R.string.cd_headphone),
-                                height = 138.dp,
+                                height = 134.dp,
                                 delayMs = 0L,
                                 reversePhase = false,
-                                modifier = Modifier.size(140.dp),
+                                modifier = Modifier.size(134.dp),
                             )
                         }
+                        Spacer(modifier = Modifier.height(12.dp))
                     }
-                }
 
-                Spacer(modifier = Modifier.height(16.dp))
-
-                if (formFactor == SonyFormFactor.TRUE_WIRELESS) {
-                    val showLeft = liveState.battery.showLeftSlot
-                    val showCase = liveState.battery.showCaseSlot
-                    val showRight = liveState.battery.showRightSlot
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Center,
-                    ) {
-                        if (showLeft) {
-                            MinimalBatteryColumn(
-                                label = "Trái",
-                                level = liveState.battery.left,
-                                isCharging = liveState.battery.leftCharging,
-                                textColor = heroPrimary,
-                                mutedText = heroMuted,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                        if (showCase) {
-                            MinimalBatteryColumn(
-                                label = "Hộp sạc",
-                                level = liveState.battery.case,
-                                isCharging = liveState.battery.caseCharging,
-                                textColor = heroPrimary,
-                                mutedText = heroMuted,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                        if (showRight) {
-                            MinimalBatteryColumn(
-                                label = "Phải",
-                                level = liveState.battery.right,
-                                isCharging = liveState.battery.rightCharging,
-                                textColor = heroPrimary,
-                                mutedText = heroMuted,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
-                } else {
-                    val level = liveState.battery.primarySingleLevel
-                    val charging = liveState.battery.primarySingleCharging
+                    val level = bat.primarySingleLevel
+                    val charging = bat.primarySingleCharging
                     val valid = level in 0..100
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
@@ -290,7 +349,6 @@ fun BatteryShowcaseCard(
             ) { innerContent() }
         }
 
-        // Tidy 2-column Liquid Glass quick actions
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),

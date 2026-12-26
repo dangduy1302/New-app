@@ -7,6 +7,8 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
+import android.view.View
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.animation.PathInterpolator
 import com.example.MainActivity
@@ -15,12 +17,14 @@ import com.example.bluetooth.SonyDeviceInfo
 import com.example.data.PopupPosition
 import com.example.data.PopupSettings
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.min
 
 /**
- * Low-latency, leak-proof WindowManager popup presenter:
- * - Tracks a single process-wide active view so overlays from MainViewModel and BudsMonitorService never stack or get orphaned.
- * - Supports tap-outside-to-dismiss (FLAG_WATCH_OUTSIDE_TOUCH), easy swipe-down dismiss, and safe auto-dismiss re-arming.
- * - Guarantees windowManager.removeView() even if exit animations are cancelled or disabled.
+ * Smooth, leak-proof WindowManager floating popup presenter:
+ * - Sized cleanly inside screen width with side margins (never overflows).
+ * - Positioned slightly above the navigation bar using WindowInsets safe-area fitting.
+ * - Uses hardware-layered smooth enter (260ms) and exit (210ms) glide transitions.
+ * - Guarantees windowManager.removeView() even if animations are cancelled or disabled.
  */
 class HeyMelodyOverlayManager(private val context: Context) {
 
@@ -47,6 +51,17 @@ class HeyMelodyOverlayManager(private val context: Context) {
         }
     }
 
+    private fun computeSafePopupWidthPx(density: Float): Int {
+        val metrics = windowManager.currentWindowMetrics
+        val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
+            WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(),
+        )
+        val usableWidth = (metrics.bounds.width() - insets.left - insets.right).coerceAtLeast(1)
+        val sideMargins = (28f * density).toInt() // 14dp on each side
+        val maxCardWidth = (420f * density).toInt()
+        return min((usableWidth - sideMargins).coerceAtLeast((240f * density).toInt()), maxCardWidth)
+    }
+
     fun showOrUpdate(
         deviceInfo: SonyDeviceInfo,
         battery: BatteryState,
@@ -65,6 +80,7 @@ class HeyMelodyOverlayManager(private val context: Context) {
             }
 
             val d = appContext.resources.displayMetrics.density
+            val cardWidth = computeSafePopupWidthPx(d)
 
             val popup = HeyMelodyPopupView(
                 context = appContext,
@@ -84,35 +100,48 @@ class HeyMelodyOverlayManager(private val context: Context) {
             )
 
             val params = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT,
+                cardWidth,
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
                 PixelFormat.TRANSLUCENT,
             ).apply {
+                // Respect system navigation bar, status bar, and display cutout automatically (minSdk 34)
+                fitInsetsTypes = WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+                fitInsetsSides = WindowInsets.Side.all()
+
                 gravity = if (settings.position == PopupPosition.CENTER) {
                     Gravity.CENTER
                 } else {
                     Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
                 }
                 x = 0
-                y = 0
+                // Float cleanly 14dp above the navigation bar (zero overlap with gesture pill or 3-button nav)
+                y = if (settings.position == PopupPosition.CENTER) 0 else (14f * d).toInt()
             }
 
             runCatching {
                 windowManager.addView(popup, params)
                 globalActiveView = popup
                 popup.updateDeviceAndBattery(deviceInfo, battery)
-                // Frame-1 visible instant pop with snappy 140ms glide
-                popup.translationY = 44f * d
-                popup.alpha = 0.92f
+
+                // Silky hardware-layered glide-in
+                popup.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                popup.translationY = 56f * d
+                popup.scaleX = 0.95f
+                popup.scaleY = 0.95f
+                popup.alpha = 0f
                 popup.animate()
                     .translationY(0f)
+                    .scaleX(1f)
+                    .scaleY(1f)
                     .alpha(1f)
-                    .setDuration(140L)
-                    .setInterpolator(PathInterpolator(0.2f, 1f, 0.35f, 1f))
+                    .setDuration(260L)
+                    .setInterpolator(PathInterpolator(0.18f, 1f, 0.3f, 1f))
+                    .withEndAction {
+                        popup.setLayerType(View.LAYER_TYPE_NONE, null)
+                    }
                     .start()
 
                 scheduleAutoDismiss(settings.autoDismissSeconds)
@@ -129,6 +158,7 @@ class HeyMelodyOverlayManager(private val context: Context) {
             val removed = AtomicBoolean(false)
             val safeRemove = Runnable {
                 if (removed.compareAndSet(false, true)) {
+                    view.setLayerType(View.LAYER_TYPE_NONE, null)
                     runCatching { windowManager.removeViewImmediate(view) }
                         .onFailure { runCatching { windowManager.removeView(view) } }
                 }
@@ -136,15 +166,19 @@ class HeyMelodyOverlayManager(private val context: Context) {
 
             val d = appContext.resources.displayMetrics.density
             view.animate().cancel()
+            view.setLayerType(View.LAYER_TYPE_HARDWARE, null)
             view.animate()
-                .translationY(80f * d)
+                .translationY(76f * d)
+                .scaleX(0.96f)
+                .scaleY(0.96f)
                 .alpha(0f)
-                .setDuration(120L)
+                .setDuration(210L)
+                .setInterpolator(PathInterpolator(0.4f, 0f, 1f, 1f))
                 .withEndAction { safeRemove.run() }
                 .start()
 
             // Guaranteed fallback in case animator is cancelled or disabled on system settings
-            mainHandler.postDelayed(safeRemove, 180L)
+            mainHandler.postDelayed(safeRemove, 270L)
         }
     }
 

@@ -13,8 +13,20 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,6 +39,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -43,8 +56,6 @@ import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -55,6 +66,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -107,6 +119,9 @@ fun SonyBudsAppScreen(
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var showInAppPreviewDialog by rememberSaveable { mutableStateOf(false) }
+
+    val homeScrollState = rememberScrollState()
+    val customizeScrollState = rememberScrollState()
 
     var guidedActive by rememberSaveable { mutableStateOf(false) }
     var currentGuidedStepName by rememberSaveable { mutableStateOf("") }
@@ -248,7 +263,6 @@ fun SonyBudsAppScreen(
                 }
 
                 else -> {
-                    // All checkable missing permissions have been visited
                     guidedActive = false
                     currentGuidedStepName = ""
                     attemptedStepsCsv = ""
@@ -345,109 +359,131 @@ fun SonyBudsAppScreen(
         }
     }
 
+    val tabEase = remember { CubicBezierEasing(0.22f, 1f, 0.36f, 1f) }
+
     SonyBudsTheme(darkTheme = isDark) {
         LiquidGlassAuroraBackground(isDark = isDark) {
             Scaffold(
                 modifier = Modifier.fillMaxSize(),
                 containerColor = Color.Transparent,
-            topBar = {
-                CenterAlignedTopAppBar(
-                    title = {
-                        Text(
-                            text = stringResource(R.string.app_name),
-                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onBackground,
-                        )
-                    },
-                    colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
-                        containerColor = Color.Transparent,
-                        scrolledContainerColor = Color.Transparent,
-                    ),
-                )
-            },
-        ) { innerPadding ->
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(top = innerPadding.calculateTopPadding()),
-                contentAlignment = Alignment.TopCenter,
-            ) {
-                val scrollState = rememberScrollState()
-                Column(
+                topBar = {
+                    CenterAlignedTopAppBar(
+                        title = {
+                            Text(
+                                text = stringResource(R.string.app_name),
+                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onBackground,
+                            )
+                        },
+                        colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
+                            containerColor = Color.Transparent,
+                            scrolledContainerColor = Color.Transparent,
+                        ),
+                    )
+                },
+            ) { innerPadding ->
+                BoxWithConstraints(
                     modifier = Modifier
-                        .widthIn(max = 600.dp)
-                        .fillMaxWidth()
-                        .verticalScroll(scrollState)
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                        .fillMaxSize()
+                        .padding(top = innerPadding.calculateTopPadding()),
+                    contentAlignment = Alignment.TopCenter,
                 ) {
-                    if (selectedTab == 0) {
-                        HomeDashboardContent(
-                            uiState = uiState,
-                            onPreviewPopup = { handlePreviewPopup(fromCustomizeTab = false) },
-                            onRefreshBattery = {
-                                if (!viewModel.refreshBattery()) {
-                                    startGuidedPermissionSetup()
-                                }
-                            },
-                            onStartGuidedSetup = ::startGuidedPermissionSetup,
-                            onOpenAutoStartSettings = ::openAutoStartOrAppSettings,
-                            onToggleService = ::handleToggleService,
-                        )
-                    } else {
-                        val selectedPreset = SonyDeviceCatalog.previewPresets.firstOrNull {
-                            it.modelCode.equals(uiState.settings.previewModelCode, ignoreCase = true)
-                        } ?: SonyDeviceCatalog.previewPresets.first()
-                        val sampleBattery = viewModel.resolvePreviewBattery(selectedPreset, uiState)
+                    AnimatedContent(
+                        targetState = selectedTab,
+                        transitionSpec = {
+                            val dir = if (targetState > initialState) 1 else -1
+                            (fadeIn(tween(200, easing = tabEase)) +
+                                slideInHorizontally(tween(240, easing = tabEase)) { it / 8 * dir })
+                                .togetherWith(
+                                    fadeOut(tween(150)) +
+                                        slideOutHorizontally(tween(200, easing = tabEase)) { -it / 10 * dir },
+                                )
+                        },
+                        label = "tab_switch",
+                        modifier = Modifier.fillMaxSize(),
+                    ) { tab ->
+                        val scrollState = if (tab == 0) homeScrollState else customizeScrollState
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.TopCenter,
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .widthIn(max = 600.dp)
+                                    .fillMaxWidth()
+                                    .verticalScroll(scrollState)
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(18.dp),
+                            ) {
+                                if (tab == 0) {
+                                    HomeDashboardContent(
+                                        uiState = uiState,
+                                        onPreviewPopup = { handlePreviewPopup(fromCustomizeTab = false) },
+                                        onRefreshBattery = {
+                                            if (!viewModel.refreshBattery()) {
+                                                startGuidedPermissionSetup()
+                                            }
+                                        },
+                                        onStartGuidedSetup = ::startGuidedPermissionSetup,
+                                        onOpenAutoStartSettings = ::openAutoStartOrAppSettings,
+                                        onToggleService = ::handleToggleService,
+                                    )
+                                } else {
+                                    val selectedPreset = remember(uiState.settings.previewModelCode) {
+                                        SonyDeviceCatalog.previewPresets.firstOrNull {
+                                            it.modelCode.equals(uiState.settings.previewModelCode, ignoreCase = true)
+                                        } ?: SonyDeviceCatalog.previewPresets.first()
+                                    }
+                                    val sampleBattery = viewModel.resolvePreviewBattery(selectedPreset, uiState)
 
-                        PopupCustomizeScreen(
-                            settings = uiState.settings,
-                            previewDevice = selectedPreset,
-                            previewBattery = sampleBattery,
-                            onThemeModeChange = viewModel::setThemeMode,
-                            onAutoDismissChange = viewModel::setAutoDismissSeconds,
-                            onPositionChange = viewModel::setPopupPosition,
-                            onAutoShowChange = viewModel::setAutoShowOnConnect,
-                            onShowImagesChange = viewModel::setShowProductImages,
-                            onPreviewModelChange = viewModel::setPreviewModelCode,
-                            onTriggerOverlayPreview = { handlePreviewPopup(fromCustomizeTab = true) },
-                        )
+                                    PopupCustomizeScreen(
+                                        settings = uiState.settings,
+                                        previewDevice = selectedPreset,
+                                        previewBattery = sampleBattery,
+                                        onThemeModeChange = viewModel::setThemeMode,
+                                        onAutoDismissChange = viewModel::setAutoDismissSeconds,
+                                        onPositionChange = viewModel::setPopupPosition,
+                                        onAutoShowChange = viewModel::setAutoShowOnConnect,
+                                        onShowImagesChange = viewModel::setShowProductImages,
+                                        onPreviewModelChange = viewModel::setPreviewModelCode,
+                                        onTriggerOverlayPreview = { handlePreviewPopup(fromCustomizeTab = true) },
+                                    )
+                                }
+
+                                Spacer(modifier = Modifier.height(104.dp))
+                            }
+                        }
                     }
 
-                    // Breathing room beneath content for the floating glass pill bar
-                    Spacer(modifier = Modifier.height(104.dp))
+                    FloatingGlassBottomBar(
+                        selectedTab = selectedTab,
+                        onSelectTab = { selectedTab = it },
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .padding(bottom = 14.dp, start = 24.dp, end = 24.dp),
+                    )
                 }
-
-                // Floating Liquid Glass capsule bottom bar (iOS 26 × Android 17 Expressive)
-                FloatingGlassBottomBar(
-                    selectedTab = selectedTab,
-                    onSelectTab = { selectedTab = it },
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(bottom = 14.dp, start = 24.dp, end = 24.dp),
-                )
             }
         }
-    }
 
-    if (showInAppPreviewDialog) {
-        val previewDevice = if (selectedTab == 1) {
-            SonyDeviceCatalog.previewPresets.firstOrNull {
-                it.modelCode.equals(uiState.settings.previewModelCode, ignoreCase = true)
-            } ?: viewModel.resolvePreviewDevice(uiState)
-        } else {
-            viewModel.resolvePreviewDevice(uiState)
+        if (showInAppPreviewDialog) {
+            val previewDevice = if (selectedTab == 1) {
+                SonyDeviceCatalog.previewPresets.firstOrNull {
+                    it.modelCode.equals(uiState.settings.previewModelCode, ignoreCase = true)
+                } ?: viewModel.resolvePreviewDevice(uiState)
+            } else {
+                viewModel.resolvePreviewDevice(uiState)
+            }
+            val previewBattery = viewModel.resolvePreviewBattery(previewDevice, uiState)
+            InAppPopupPreviewDialog(
+                settings = uiState.settings,
+                deviceInfo = previewDevice,
+                battery = previewBattery,
+                onGrantOverlay = ::requestOverlayPermission,
+                onDismiss = { showInAppPreviewDialog = false },
+            )
         }
-        val previewBattery = viewModel.resolvePreviewBattery(previewDevice, uiState)
-        InAppPopupPreviewDialog(
-            settings = uiState.settings,
-            deviceInfo = previewDevice,
-            battery = previewBattery,
-            onGrantOverlay = ::requestOverlayPermission,
-            onDismiss = { showInAppPreviewDialog = false },
-        )
-    }
     }
 }
 
@@ -489,40 +525,64 @@ private fun FloatingGlassBottomBar(
     modifier: Modifier = Modifier,
 ) {
     val isDark = LocalAppDark.current
+    val activeBg = if (isDark) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.90f)
+    val activeBorder = BorderStroke(
+        width = 0.8.dp,
+        color = if (isDark) Color.White.copy(alpha = 0.24f) else Color.White,
+    )
 
     LiquidGlassCard(
         modifier = modifier
-            .widthIn(max = 264.dp)
+            .widthIn(max = 268.dp)
             .fillMaxWidth()
             .height(58.dp),
         shape = RoundedCornerShape(29.dp),
         isDark = isDark,
         elevation = 16.dp,
-        fillAlpha = if (isDark) 0.60f else 0.72f,
+        fillAlpha = if (isDark) 0.62f else 0.74f,
     ) {
-        Row(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(5.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
         ) {
-            GlassTabItem(
-                selected = selectedTab == 0,
-                label = stringResource(R.string.nav_home),
-                icon = if (selectedTab == 0) Icons.Filled.Headphones else Icons.Outlined.Headphones,
-                testTag = "nav_home_tab",
-                onClick = { onSelectTab(0) },
-                modifier = Modifier.weight(1f),
+            val tabWidth = maxWidth / 2
+            val indicatorOffset by animateDpAsState(
+                targetValue = if (selectedTab == 0) 0.dp else tabWidth,
+                animationSpec = spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessMediumLow),
+                label = "nav_pill",
             )
-            GlassTabItem(
-                selected = selectedTab == 1,
-                label = stringResource(R.string.nav_customize),
-                icon = if (selectedTab == 1) Icons.Filled.Tune else Icons.Outlined.Tune,
-                testTag = "nav_customize_tab",
-                onClick = { onSelectTab(1) },
-                modifier = Modifier.weight(1f),
+
+            Surface(
+                modifier = Modifier
+                    .offset(x = indicatorOffset)
+                    .width(tabWidth)
+                    .fillMaxHeight(),
+                shape = RoundedCornerShape(24.dp),
+                color = activeBg,
+                border = activeBorder,
+                shadowElevation = if (!isDark) 2.dp else 0.dp,
+                content = {},
             )
+
+            Row(modifier = Modifier.fillMaxSize()) {
+                GlassTabItem(
+                    selected = selectedTab == 0,
+                    label = stringResource(R.string.nav_home),
+                    icon = if (selectedTab == 0) Icons.Filled.Headphones else Icons.Outlined.Headphones,
+                    testTag = "nav_home_tab",
+                    onClick = { onSelectTab(0) },
+                    modifier = Modifier.weight(1f),
+                )
+                GlassTabItem(
+                    selected = selectedTab == 1,
+                    label = stringResource(R.string.nav_customize),
+                    icon = if (selectedTab == 1) Icons.Filled.Tune else Icons.Outlined.Tune,
+                    testTag = "nav_customize_tab",
+                    onClick = { onSelectTab(1) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
         }
     }
 }
@@ -536,53 +596,36 @@ private fun GlassTabItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val isDark = LocalAppDark.current
-    val activeBg = if (isDark) {
-        Color.White.copy(alpha = 0.16f)
-    } else {
-        Color.White.copy(alpha = 0.88f)
-    }
-    val activeBorder = if (selected) {
-        BorderStroke(
-            width = 0.8.dp,
-            color = if (isDark) Color.White.copy(alpha = 0.24f) else Color.White,
-        )
-    } else {
-        null
-    }
     val activeFg = MaterialTheme.colorScheme.onSurface
     val inactiveFg = MaterialTheme.colorScheme.onSurfaceVariant
 
-    Surface(
-        onClick = onClick,
+    Row(
         modifier = modifier
             .fillMaxHeight()
-            .testTag(testTag),
-        shape = RoundedCornerShape(24.dp),
-        color = if (selected) activeBg else Color.Transparent,
-        border = activeBorder,
-        shadowElevation = if (selected && !isDark) 2.dp else 0.dp,
+            .testTag(testTag)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick,
+            )
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = if (selected) activeFg else inactiveFg,
-                modifier = Modifier.size(18.dp),
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge.copy(
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                ),
-                color = if (selected) activeFg else inactiveFg,
-                maxLines = 1,
-            )
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = if (selected) activeFg else inactiveFg,
+            modifier = Modifier.size(18.dp),
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge.copy(
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            ),
+            color = if (selected) activeFg else inactiveFg,
+            maxLines = 1,
+        )
     }
 }
