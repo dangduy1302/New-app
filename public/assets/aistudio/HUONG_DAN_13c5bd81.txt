@@ -1,0 +1,11 @@
+TẠO FILE APK KHÔNG CẦN CÀI GÌ (làm trên điện thoại hoặc máy tính):
+
+1. Vào github.com, đăng ký/đăng nhập, bấm "New repository", đặt tên SonyBuds, tạo.
+2. Bấm "uploading an existing file", giải nén SonyBuds.zip rồi kéo TOÀN BỘ nội dung
+   (kể cả thư mục .github) vào, bấm Commit changes.
+   (Nếu thư mục ẩn .github không lên, tạo thủ công: Add file > Create new file,
+    gõ tên  .github/workflows/build.yml  rồi dán nội dung file build.yml.)
+3. Mở tab "Actions" > đợi chạy xong (~3-5 phút, dấu tích xanh).
+4. Bấm vào lần chạy đó > kéo xuống "Artifacts" > tải "SonyBuds-APK" > giải nén ra app-debug.apk.
+5. Chép vào điện thoại, cài đặt (cho phép "cài từ nguồn không rõ").
+6. Mở app > bấm nút cấp quyền > bật dịch vụ > mở nắp hộp sạc WF-1000XM4.
