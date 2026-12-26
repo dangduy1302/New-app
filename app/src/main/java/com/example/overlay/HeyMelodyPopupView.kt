@@ -59,7 +59,7 @@ class FloatingProductUnitView(
     private val productImage: ImageView?
     private val percentText: TextView
     private val labelView: TextView
-    private val chargingIcon: TextView
+    private val chargingIcon: ImageView
     private var idleAnimatorSet: AnimatorSet? = null
     private var entranceStarted = false
 
@@ -72,10 +72,15 @@ class FloatingProductUnitView(
         val monoFont = runCatching { ResourcesCompat.getFont(context, R.font.jetbrains_mono) }.getOrNull()
         val sansFont = runCatching { ResourcesCompat.getFont(context, R.font.plus_jakarta_sans) }.getOrNull()
 
-        val boxSize = if (showProductImage) {
+        val imgPx = if (showProductImage) {
             (imageSizeDp * d).toInt()
         } else {
             ((if (imageSizeDp >= 140) 118 else 86) * d).toInt()
+        }
+        // Chiều cao khung ảnh đồng nhất theo hàng để các con số % luôn thẳng hàng ngang tuyệt đối
+        val slotHeightPx = when (motionKind) {
+            ProductMotionKind.OVER_EAR -> (168 * d).toInt()
+            else -> if (showProductImage) (132 * d).toInt() else (92 * d).toInt()
         }
 
         visualContainer = FrameLayout(context).apply {
@@ -88,15 +93,15 @@ class FloatingProductUnitView(
                 setImageResource(drawableRes)
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 contentDescription = labelText
-                // Tăng cameraDistance để hiệu ứng xoay 3D rotationY sắc nét, không bị cắt mép
                 cameraDistance = 12000f * d
             }
             productImage = img
             visualContainer.addView(
                 img,
                 FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    imgPx,
+                    imgPx,
+                    Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
                 ),
             )
         } else {
@@ -105,45 +110,61 @@ class FloatingProductUnitView(
             visualContainer.addView(
                 ringBadge,
                 FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    imgPx,
+                    imgPx,
+                    Gravity.CENTER,
                 ),
             )
         }
 
         addView(
             visualContainer,
-            LayoutParams(boxSize, boxSize).apply {
+            LayoutParams(LayoutParams.MATCH_PARENT, slotHeightPx).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
             },
         )
 
+        // Hàng hiển thị % có chiều cao cố định + icon sạc đặt đối xứng bên phải để số % luôn nằm chính giữa
+        val boltSlotPx = (16 * d).toInt()
         val readoutRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, (14 * d).toInt(), 0, 0)
+            gravity = Gravity.CENTER
+            setPadding(0, (12 * d).toInt(), 0, 0)
         }
 
+        val leftSpacer = View(context)
         percentText = TextView(context).apply {
             text = "--"
             textSize = 21f
             typeface = Typeface.create(monoFont ?: Typeface.DEFAULT_BOLD, Typeface.BOLD)
+            fontFeatureSettings = "tnum"
             setTextColor(if (isDark) 0xFFFFFFFF.toInt() else 0xFF09090B.toInt())
             gravity = Gravity.CENTER
             includeFontPadding = false
+            maxLines = 1
         }
 
-        chargingIcon = TextView(context).apply {
-            text = "⚡"
-            textSize = 14f
-            setTextColor(if (isDark) 0xE6FFFFFF.toInt() else 0xFF1C1C1E.toInt())
-            visibility = View.GONE
-            setPadding((3 * d).toInt(), 0, 0, 0)
+        chargingIcon = ImageView(context).apply {
+            setImageResource(R.drawable.ic_bolt_charge)
+            setColorFilter(if (isDark) 0xE6FFFFFF.toInt() else 0xFF1C1C1E.toInt())
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            visibility = View.INVISIBLE
+            contentDescription = context.getString(R.string.label_charging)
         }
 
-        readoutRow.addView(percentText)
-        readoutRow.addView(chargingIcon)
-        addView(readoutRow)
+        readoutRow.addView(leftSpacer, LayoutParams(boltSlotPx, (1 * d).toInt()))
+        readoutRow.addView(
+            percentText,
+            LayoutParams(LayoutParams.WRAP_CONTENT, (28 * d).toInt()),
+        )
+        readoutRow.addView(
+            chargingIcon,
+            LayoutParams(boltSlotPx, (15 * d).toInt()).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                leftMargin = (2 * d).toInt()
+            },
+        )
+        addView(readoutRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
         labelView = TextView(context).apply {
             text = labelText
@@ -151,9 +172,11 @@ class FloatingProductUnitView(
             typeface = Typeface.create(sansFont ?: Typeface.DEFAULT, Typeface.NORMAL)
             setTextColor(if (isDark) 0xFFA1A1AA.toInt() else 0xFF6E6E73.toInt())
             gravity = Gravity.CENTER
-            setPadding(0, (5 * d).toInt(), 0, 0)
+            includeFontPadding = false
+            maxLines = 1
+            setPadding(0, (4 * d).toInt(), 0, 0)
         }
-        addView(labelView)
+        addView(labelView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     }
 
     fun playEntranceAndShowcase(delayMs: Long) {
@@ -272,7 +295,7 @@ class FloatingProductUnitView(
                 else -> if (isDark) 0xFFFFFFFF.toInt() else 0xFF09090B.toInt()
             }
         )
-        chargingIcon.visibility = if (charging && valid) View.VISIBLE else View.GONE
+        chargingIcon.visibility = if (charging && valid) View.VISIBLE else View.INVISIBLE
 
         val ring = visualContainer.getChildAt(0) as? SimpleRingBadge
         ring?.setLevel(level, charging)

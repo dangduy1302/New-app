@@ -520,15 +520,18 @@ private fun BatteryUnitTile(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         if (showProductImage) {
+            val slotHeight = if (motionKind == ComposeMotionKind.OVER_EAR) 168.dp else 132.dp
             Box(
-                modifier = Modifier.size(imageSize),
-                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(slotHeight),
+                contentAlignment = Alignment.BottomCenter,
             ) {
                 Image(
                     painter = painterResource(id = drawableRes),
                     contentDescription = imageDescription,
                     modifier = Modifier
-                        .fillMaxSize()
+                        .size(imageSize)
                         .graphicsLayer {
                             translationY = bobY * density
                             scaleX = enterScale * pulseScale
@@ -541,72 +544,93 @@ private fun BatteryUnitTile(
                 )
             }
         } else {
+            val slotHeight = if (motionKind == ComposeMotionKind.OVER_EAR) 124.dp else 92.dp
             val ringSize = if (imageSize >= 140.dp) 118.dp else 86.dp
             Box(
-                modifier = Modifier.size(ringSize),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(slotHeight),
                 contentAlignment = Alignment.Center,
             ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val strokeWidth = 5.5.dp.toPx()
-                    drawArc(
-                        color = trackColor,
-                        startAngle = 0f,
-                        sweepAngle = 360f,
-                        useCenter = false,
-                        style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
-                    )
-                    if (valid) {
+                Box(
+                    modifier = Modifier.size(ringSize),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val strokeWidth = 5.5.dp.toPx()
                         drawArc(
-                            color = ringAccent,
-                            startAngle = -90f,
-                            sweepAngle = animatedFraction * 360f,
+                            color = trackColor,
+                            startAngle = 0f,
+                            sweepAngle = 360f,
                             useCenter = false,
                             style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
                         )
+                        if (valid) {
+                            drawArc(
+                                color = ringAccent,
+                                startAngle = -90f,
+                                sweepAngle = animatedFraction * 360f,
+                                useCenter = false,
+                                style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
+                            )
+                        }
                     }
+                    Text(
+                        text = if (valid) "$level%" else "--",
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 20.sp,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = primaryTextColor,
+                        maxLines = 1,
+                    )
                 }
-                Text(
-                    text = if (valid) "$level%" else "--",
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontFamily = JetBrainsMonoFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 20.sp,
-                    ),
-                    color = primaryTextColor,
-                )
             }
         }
 
         Spacer(modifier = Modifier.height(12.dp))
 
         Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(28.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
+            Spacer(modifier = Modifier.width(16.dp))
             Text(
                 text = if (valid) "$level%" else "--",
                 style = MaterialTheme.typography.titleMedium.copy(
                     fontFamily = JetBrainsMonoFontFamily,
                     fontWeight = FontWeight.Bold,
                     fontSize = 21.sp,
+                    fontFeatureSettings = "tnum",
                 ),
                 color = when {
                     !valid -> secondaryTextColor
                     level <= 20 && !isCharging -> BatteryLowCoral
                     else -> primaryTextColor
                 },
+                maxLines = 1,
             )
-            if (isCharging && valid) {
-                Icon(
-                    imageVector = Icons.Rounded.Bolt,
-                    contentDescription = stringResource(R.string.label_charging),
-                    tint = primaryTextColor,
-                    modifier = Modifier.size(16.dp),
-                )
+            Box(
+                modifier = Modifier.width(16.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (isCharging && valid) {
+                    Icon(
+                        imageVector = Icons.Rounded.Bolt,
+                        contentDescription = stringResource(R.string.label_charging),
+                        tint = primaryTextColor,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
             }
         }
 
-        Spacer(modifier = Modifier.height(5.dp))
+        Spacer(modifier = Modifier.height(4.dp))
 
         Text(
             text = label,
