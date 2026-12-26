@@ -139,8 +139,8 @@ class HeyMelodyOverlayManager(private val context: Context) {
                     Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
                 }
                 x = 0
-                // Float cleanly 14dp above the navigation bar (zero overlap with gesture pill or 3-button nav)
-                y = if (settings.position == PopupPosition.CENTER) 0 else (14f * d).toInt()
+                // Float cleanly 16dp above the navigation bar (zero overlap with gesture pill or 3-button nav)
+                y = if (settings.position == PopupPosition.CENTER) 0 else (16f * d).toInt()
             }
 
             runCatching {

@@ -15,10 +15,6 @@ import androidx.core.content.ContextCompat
 import com.example.bluetooth.SonyDeviceCatalog
 import com.example.bluetooth.SonyProtocol
 import com.example.data.SettingsRepository
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 
 /**
  * Static manifest-registered receiver that wakes BudsMonitorService immediately when a Sony
@@ -67,6 +63,7 @@ class BluetoothWakeReceiver : BroadcastReceiver() {
         if (!isSony) return
 
         val syncEnabled = SettingsRepository.isMonitorEnabledSync(appContext)
+        if (syncEnabled == false) return
         if (syncEnabled == true) {
             val wakeIntent = Intent(appContext, BudsMonitorService::class.java).apply {
                 this.action = BudsMonitorService.ACTION_WAKE_DEVICE_CONNECTED
@@ -77,25 +74,15 @@ class BluetoothWakeReceiver : BroadcastReceiver() {
             }
             return
         }
-        if (syncEnabled == false) return
 
-        val pendingResult = goAsync()
-        CoroutineScope(Dispatchers.IO).launch {
-            try {
-                val settings = SettingsRepository(appContext).settings.first()
-                SettingsRepository.setMonitorEnabledSync(appContext, settings.monitorEnabled)
-                if (settings.monitorEnabled) {
-                    val wakeIntent = Intent(appContext, BudsMonitorService::class.java).apply {
-                        this.action = BudsMonitorService.ACTION_WAKE_DEVICE_CONNECTED
-                        putExtra(BluetoothDevice.EXTRA_DEVICE, device)
-                    }
-                    runCatching {
-                        ContextCompat.startForegroundService(appContext, wakeIntent)
-                    }
-                }
-            } finally {
-                pendingResult.finish()
-            }
+        // First-time default after Bluetooth permission granted: auto-wake unless explicitly turned off
+        val wakeIntent = Intent(appContext, BudsMonitorService::class.java).apply {
+            this.action = BudsMonitorService.ACTION_WAKE_DEVICE_CONNECTED
+            putExtra(BluetoothDevice.EXTRA_DEVICE, device)
+        }
+        runCatching {
+            SettingsRepository.setMonitorEnabledSync(appContext, true)
+            ContextCompat.startForegroundService(appContext, wakeIntent)
         }
     }
 }

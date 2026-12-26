@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -482,7 +483,7 @@ fun HeyMelodyCardMockPreview(
     modifier: Modifier = Modifier,
     @Suppress("UNUSED_PARAMETER") isEdgeToEdgeSheet: Boolean = false,
 ) {
-    val sheetShape = RoundedCornerShape(28.dp)
+    val sheetShape = RoundedCornerShape(32.dp)
     val cardColor = if (isDarkCard) Color(0xFF111114) else Color.White
     val borderColor = if (isDarkCard) Color(0x28FFFFFF) else Color(0x16000000)
     val handleColor = if (isDarkCard) Color(0x38FFFFFF) else Color(0x22111114)
@@ -497,6 +498,7 @@ fun HeyMelodyCardMockPreview(
     Box(
         modifier = modifier
             .fillMaxWidth()
+            .heightIn(min = 320.dp)
             .clip(sheetShape)
             .background(cardColor)
             .border(1.dp, borderColor, sheetShape),
@@ -507,32 +509,42 @@ fun HeyMelodyCardMockPreview(
                 .animateContentSize(
                     animationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow),
                 )
-                .padding(horizontal = 18.dp, vertical = 14.dp),
+                .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 26.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Box(
                 modifier = Modifier
-                    .width(34.dp)
+                    .width(36.dp)
                     .height(4.dp)
                     .clip(RoundedCornerShape(2.dp))
                     .background(handleColor),
             )
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(18.dp))
 
             Text(
                 text = cleanModel,
                 style = MaterialTheme.typography.titleLarge.copy(
                     fontWeight = FontWeight.Bold,
-                    fontSize = 19.sp,
-                    letterSpacing = (-0.3).sp,
+                    fontSize = 23.sp,
+                    letterSpacing = (-0.4).sp,
                 ),
                 color = textColor,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
             )
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(3.dp))
+
+            Text(
+                text = if (isPreviewBadge) "Xem thử" else "Đã kết nối",
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                color = mutedText,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+            )
+
+            Spacer(modifier = Modifier.height(22.dp))
 
             if (deviceInfo.formFactor == SonyFormFactor.TRUE_WIRELESS) {
                 when {
@@ -595,7 +607,7 @@ fun HeyMelodyCardMockPreview(
                                         animKey = "${deviceInfo.modelCode}_L",
                                         drawableRes = R.drawable.img_xm4_left_bud,
                                         contentDesc = stringResource(R.string.cd_left_bud),
-                                        height = if (activeCount == 1) 96.dp else 84.dp,
+                                        height = if (activeCount == 1) 136.dp else 112.dp,
                                         delayMs = 0L,
                                         reversePhase = false,
                                         modifier = Modifier.weight(1f),
@@ -606,7 +618,7 @@ fun HeyMelodyCardMockPreview(
                                         animKey = "${deviceInfo.modelCode}_CASE",
                                         drawableRes = R.drawable.img_xm4_case,
                                         contentDesc = stringResource(R.string.cd_charging_case),
-                                        height = if (activeCount == 1) 104.dp else 96.dp,
+                                        height = if (activeCount == 1) 142.dp else 126.dp,
                                         delayMs = if (showLeft) 45L else 0L,
                                         reversePhase = false,
                                         isCase = true,
@@ -619,14 +631,14 @@ fun HeyMelodyCardMockPreview(
                                         animKey = "${deviceInfo.modelCode}_R",
                                         drawableRes = R.drawable.img_xm4_right_bud,
                                         contentDesc = stringResource(R.string.cd_right_bud),
-                                        height = if (activeCount == 1) 96.dp else 84.dp,
+                                        height = if (activeCount == 1) 136.dp else 112.dp,
                                         delayMs = rDelay,
                                         reversePhase = true,
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
                             }
-                            Spacer(modifier = Modifier.height(12.dp))
+                            Spacer(modifier = Modifier.height(20.dp))
                         }
 
                         Row(
@@ -676,13 +688,13 @@ fun HeyMelodyCardMockPreview(
                             animKey = "${deviceInfo.modelCode}_SINGLE",
                             drawableRes = R.drawable.img_sony_over_ear,
                             contentDesc = stringResource(R.string.cd_headphone),
-                            height = 128.dp,
+                            height = 158.dp,
                             delayMs = 0L,
                             reversePhase = false,
-                            modifier = Modifier.size(128.dp),
+                            modifier = Modifier.size(158.dp),
                         )
                     }
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(18.dp))
                 }
 
                 val level = battery.primarySingleLevel
@@ -744,7 +756,7 @@ fun MinimalBatteryColumn(
             },
             style = MaterialTheme.typography.titleMedium.copy(
                 fontWeight = FontWeight.Bold,
-                fontSize = 18.5.sp,
+                fontSize = 20.sp,
                 letterSpacing = (-0.3).sp,
             ),
             color = when {

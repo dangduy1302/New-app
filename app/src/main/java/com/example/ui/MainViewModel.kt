@@ -118,7 +118,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (!checkedAutoStart) {
                     checkedAutoStart = true
-                    if (persisted.monitorEnabled && !BudsStateRepository.state.value.serviceRunning && readPermissions().hasBluetoothConnect) {
+                    val syncEnabled = SettingsRepository.isMonitorEnabledSync(appContext)
+                    val shouldStart = syncEnabled != false && (syncEnabled == true || persisted.monitorEnabled || syncEnabled == null)
+                    if (shouldStart && !BudsStateRepository.state.value.serviceRunning && readPermissions().hasBluetoothConnect) {
                         startMonitorService()
                     }
                 }

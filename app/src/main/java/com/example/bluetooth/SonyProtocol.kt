@@ -256,6 +256,56 @@ object SonyProtocol {
         }
     }
 
+    /**
+     * Chỉ gửi đúng 1-2 lệnh thuộc scheme đã được tai nghe phản hồi khi polling định kỳ.
+     * Tránh spam opcode không hỗ trợ khiến firmware Sony reset/ngắt kết nối RFCOMM.
+     */
+    fun targetedBatteryCommands(preferSingle: Boolean = false, scheme: String? = null): List<RawCommand> {
+        return when (scheme) {
+            "V2_CMD1_22" -> if (preferSingle) {
+                listOf(RawCommand(TYPE_CMD1, byteArrayOf(0x22, BAT_SINGLE_V1.toByte())))
+            } else {
+                listOf(
+                    RawCommand(TYPE_CMD1, byteArrayOf(0x22, BAT_DUAL_V2.toByte())),
+                    RawCommand(TYPE_CMD1, byteArrayOf(0x22, BAT_CASE_V2.toByte())),
+                )
+            }
+            "V2_CMD2_10" -> if (preferSingle) {
+                listOf(RawCommand(TYPE_CMD2, byteArrayOf(0x10, BAT_SINGLE_V2.toByte())))
+            } else {
+                listOf(
+                    RawCommand(TYPE_CMD2, byteArrayOf(0x10, BAT_DUAL_V2.toByte())),
+                    RawCommand(TYPE_CMD2, byteArrayOf(0x10, BAT_CASE_V2.toByte())),
+                )
+            }
+            "V1_CMD1_10" -> if (preferSingle) {
+                listOf(RawCommand(TYPE_CMD1, byteArrayOf(0x10, BAT_SINGLE_V1.toByte())))
+            } else {
+                listOf(
+                    RawCommand(TYPE_CMD1, byteArrayOf(0x10, BAT_DUAL_V1.toByte())),
+                    RawCommand(TYPE_CMD1, byteArrayOf(0x10, BAT_CASE_V1.toByte())),
+                )
+            }
+            "V1_CMD1_22" -> if (preferSingle) {
+                listOf(RawCommand(TYPE_CMD1, byteArrayOf(0x22, BAT_SINGLE_V1.toByte())))
+            } else {
+                listOf(
+                    RawCommand(TYPE_CMD1, byteArrayOf(0x22, BAT_DUAL_V1.toByte())),
+                    RawCommand(TYPE_CMD1, byteArrayOf(0x22, BAT_CASE_V1.toByte())),
+                )
+            }
+            "V2_CMD1_10" -> if (preferSingle) {
+                listOf(RawCommand(TYPE_CMD1, byteArrayOf(0x10, BAT_SINGLE_V2.toByte())))
+            } else {
+                listOf(
+                    RawCommand(TYPE_CMD1, byteArrayOf(0x10, BAT_DUAL_V2.toByte())),
+                    RawCommand(TYPE_CMD1, byteArrayOf(0x10, BAT_CASE_V2.toByte())),
+                )
+            }
+            else -> batteryCommandSpecs(preferSingle).take(4)
+        }
+    }
+
     /** Giữ lại helper cũ để tương thích test/code cũ. */
     fun batteryRequests(startSeq: Int, preferSingle: Boolean = false): List<ByteArray> {
         var s = startSeq

@@ -83,18 +83,21 @@ class HeyMelodyPopupView(
 
     private var dragStartY = 0f
 
+    private val subtitleView: TextView
+
     init {
         orientation = VERTICAL
-        setPadding((18 * d).toInt(), (10 * d).toInt(), (18 * d).toInt(), (18 * d).toInt())
+        minimumHeight = (320 * d).toInt()
+        setPadding((20 * d).toInt(), (12 * d).toInt(), (20 * d).toInt(), (26 * d).toInt())
 
         resolvePalette(isDarkTheme)
 
         background = GradientDrawable().apply {
             setColor(sheetColor)
-            cornerRadius = 28f * d
+            cornerRadius = 32f * d
             setStroke((1 * d).toInt().coerceAtLeast(1), strokeColor)
         }
-        elevation = 16 * d
+        elevation = 18 * d
         clipToOutline = true
         clipChildren = false
 
@@ -107,17 +110,17 @@ class HeyMelodyPopupView(
         }
         addView(
             handleView,
-            LayoutParams((34 * d).toInt(), (4 * d).toInt()).apply {
+            LayoutParams((36 * d).toInt(), (4 * d).toInt()).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
-                bottomMargin = (12 * d).toInt()
+                bottomMargin = (18 * d).toInt()
             },
         )
 
         // Clean centered model title
         titleView = TextView(context).apply {
             text = cleanModelLabel(deviceInfo)
-            textSize = 19f
-            letterSpacing = -0.02f
+            textSize = 23f
+            letterSpacing = -0.025f
             typeface = Typeface.create(sansFont ?: Typeface.DEFAULT_BOLD, Typeface.BOLD)
             setTextColor(primaryText)
             gravity = Gravity.CENTER
@@ -125,15 +128,31 @@ class HeyMelodyPopupView(
         }
         addView(titleView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
+        subtitleView = TextView(context).apply {
+            text = if (isPreview) "Xem thử" else "Đã kết nối"
+            textSize = 13f
+            typeface = Typeface.create(sansFont ?: Typeface.DEFAULT, Typeface.NORMAL)
+            setTextColor(mutedText)
+            gravity = Gravity.CENTER
+            maxLines = 1
+        }
+        addView(
+            subtitleView,
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = (3 * d).toInt()
+            },
+        )
+
         bodyContainer = LinearLayout(context).apply {
             orientation = VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
+            gravity = Gravity.CENTER
+            minimumHeight = (208 * d).toInt()
             clipChildren = false
         }
         addView(
             bodyContainer,
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = (12 * d).toInt()
+                topMargin = (14 * d).toInt()
             },
         )
     }
@@ -167,6 +186,7 @@ class HeyMelodyPopupView(
         }
         (handleView.background as? GradientDrawable)?.setColor(handleColor)
         titleView.setTextColor(primaryText)
+        subtitleView.setTextColor(mutedText)
         leftLabel?.setTextColor(mutedText)
         caseLabel?.setTextColor(mutedText)
         rightLabel?.setTextColor(mutedText)
@@ -320,25 +340,25 @@ class HeyMelodyPopupView(
                             gravity = Gravity.CENTER
                             clipChildren = false
                         }
-                        val budHeight = if (activeCount == 1) (96 * d).toInt() else (84 * d).toInt()
-                        val caseHeight = if (activeCount == 1) (104 * d).toInt() else (96 * d).toInt()
+                        val budHeight = if (activeCount == 1) (136 * d).toInt() else (112 * d).toInt()
+                        val caseHeight = if (activeCount == 1) (142 * d).toInt() else (126 * d).toInt()
                         if (showLeft) {
-                            val lImg = makeFloatingProductView(R.drawable.img_xm4_left_bud, 84, 0L, reversePhase = false, isCase = false)
+                            val lImg = makeFloatingProductView(R.drawable.img_xm4_left_bud, 112, 0L, reversePhase = false, isCase = false)
                             heroRow.addView(lImg, LayoutParams(0, budHeight, 1f))
                         }
                         if (showCase) {
-                            val cImg = makeFloatingProductView(R.drawable.img_xm4_case, 96, if (showLeft) 45L else 0L, reversePhase = false, isCase = true)
+                            val cImg = makeFloatingProductView(R.drawable.img_xm4_case, 126, if (showLeft) 45L else 0L, reversePhase = false, isCase = true)
                             heroRow.addView(cImg, LayoutParams(0, caseHeight, if (activeCount == 1) 1f else 1.18f))
                         }
                         if (showRight) {
                             val rDelay = (if (showLeft) 45L else 0L) + (if (showCase) 45L else 0L)
-                            val rImg = makeFloatingProductView(R.drawable.img_xm4_right_bud, 84, rDelay, reversePhase = true, isCase = false)
+                            val rImg = makeFloatingProductView(R.drawable.img_xm4_right_bud, 112, rDelay, reversePhase = true, isCase = false)
                             heroRow.addView(rImg, LayoutParams(0, budHeight, 1f))
                         }
                         bodyContainer.addView(
                             heroRow,
                             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                                bottomMargin = (12 * d).toInt()
+                                bottomMargin = (20 * d).toInt()
                             },
                         )
                     }
@@ -372,15 +392,15 @@ class HeyMelodyPopupView(
             currentSlotMask = -1
             if (settings.showProductImages) {
                 val heroWrap = FrameLayout(context).apply { clipChildren = false }
-                val singleImg = makeFloatingProductView(R.drawable.img_sony_over_ear, 126, 0L, reversePhase = false, isCase = false)
+                val singleImg = makeFloatingProductView(R.drawable.img_sony_over_ear, 158, 0L, reversePhase = false, isCase = false)
                 heroWrap.addView(
                     singleImg,
-                    FrameLayout.LayoutParams((126 * d).toInt(), (126 * d).toInt(), Gravity.CENTER),
+                    FrameLayout.LayoutParams((158 * d).toInt(), (158 * d).toInt(), Gravity.CENTER),
                 )
                 bodyContainer.addView(
                     heroWrap,
                     LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                        bottomMargin = (10 * d).toInt()
+                        bottomMargin = (18 * d).toInt()
                     },
                 )
             }
@@ -480,8 +500,8 @@ class HeyMelodyPopupView(
         }
         val value = TextView(context).apply {
             text = "--"
-            textSize = 18.5f
-            letterSpacing = -0.01f
+            textSize = 20f
+            letterSpacing = -0.015f
             typeface = Typeface.create(sansFont ?: Typeface.DEFAULT_BOLD, Typeface.BOLD)
             setTextColor(primaryText)
             gravity = Gravity.CENTER
