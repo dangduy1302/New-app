@@ -83,8 +83,6 @@ class HeyMelodyPopupView(
 
     private var dragStartY = 0f
 
-    private val subtitleView: TextView
-
     init {
         orientation = VERTICAL
         minimumHeight = (320 * d).toInt()
@@ -112,14 +110,14 @@ class HeyMelodyPopupView(
             handleView,
             LayoutParams((36 * d).toInt(), (4 * d).toInt()).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
-                bottomMargin = (18 * d).toInt()
+                bottomMargin = (20 * d).toInt()
             },
         )
 
-        // Clean centered model title
+        // Clean centered model title (no status subtitle — matches AirPods look)
         titleView = TextView(context).apply {
             text = cleanModelLabel(deviceInfo)
-            textSize = 23f
+            textSize = 24f
             letterSpacing = -0.025f
             typeface = Typeface.create(sansFont ?: Typeface.DEFAULT_BOLD, Typeface.BOLD)
             setTextColor(primaryText)
@@ -128,25 +126,10 @@ class HeyMelodyPopupView(
         }
         addView(titleView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
-        subtitleView = TextView(context).apply {
-            text = if (isPreview) "Xem thử" else "Đã kết nối"
-            textSize = 13f
-            typeface = Typeface.create(sansFont ?: Typeface.DEFAULT, Typeface.NORMAL)
-            setTextColor(mutedText)
-            gravity = Gravity.CENTER
-            maxLines = 1
-        }
-        addView(
-            subtitleView,
-            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = (3 * d).toInt()
-            },
-        )
-
         bodyContainer = LinearLayout(context).apply {
             orientation = VERTICAL
             gravity = Gravity.CENTER
-            minimumHeight = (208 * d).toInt()
+            minimumHeight = (218 * d).toInt()
             clipChildren = false
         }
         addView(
@@ -186,7 +169,6 @@ class HeyMelodyPopupView(
         }
         (handleView.background as? GradientDrawable)?.setColor(handleColor)
         titleView.setTextColor(primaryText)
-        subtitleView.setTextColor(mutedText)
         leftLabel?.setTextColor(mutedText)
         caseLabel?.setTextColor(mutedText)
         rightLabel?.setTextColor(mutedText)

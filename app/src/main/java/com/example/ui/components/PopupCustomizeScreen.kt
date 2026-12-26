@@ -520,13 +520,13 @@ fun HeyMelodyCardMockPreview(
                     .background(handleColor),
             )
 
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(20.dp))
 
             Text(
                 text = cleanModel,
                 style = MaterialTheme.typography.titleLarge.copy(
                     fontWeight = FontWeight.Bold,
-                    fontSize = 23.sp,
+                    fontSize = 24.sp,
                     letterSpacing = (-0.4).sp,
                 ),
                 color = textColor,
@@ -534,17 +534,7 @@ fun HeyMelodyCardMockPreview(
                 maxLines = 1,
             )
 
-            Spacer(modifier = Modifier.height(3.dp))
-
-            Text(
-                text = if (isPreviewBadge) "Xem thử" else "Đã kết nối",
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-                color = mutedText,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-            )
-
-            Spacer(modifier = Modifier.height(22.dp))
+            Spacer(modifier = Modifier.height(24.dp))
 
             if (deviceInfo.formFactor == SonyFormFactor.TRUE_WIRELESS) {
                 when {
