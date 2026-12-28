@@ -6,8 +6,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.bluetooth.BluetoothA2dp
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothHeadset
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.BluetoothSocket
@@ -18,6 +20,7 @@ import android.content.IntentFilter
 import android.os.Build
 import android.os.IBinder
 import com.example.MainActivity
+import com.example.R
 import com.example.bluetooth.BatteryState
 import com.example.bluetooth.SonyDeviceCatalog
 import com.example.bluetooth.SonyDeviceInfo
@@ -60,11 +63,18 @@ class BudsMonitorService : Service() {
     @Volatile
     private var sessionCounter = 0
 
+    private val writeLock = Any()
+
     private var connectionJob: Job? = null
     private var pollingJob: Job? = null
+    private var watchdogJob: Job? = null
     private var latestSettings = PopupSettings()
     private var currentBattery = BatteryState()
     private var activeDeviceInfo: SonyDeviceInfo? = null
+    @Volatile
+    private var activeDeviceAddress: String? = null
+    @Volatile
+    private var connectingDeviceAddress: String? = null
     private var popupShownInCurrentSession = false
 
     private val bluetoothReceiver = object : BroadcastReceiver() {
@@ -73,16 +83,27 @@ class BudsMonitorService : Service() {
                 BluetoothDevice.ACTION_ACL_CONNECTED -> {
                     val device = extractDevice(intent) ?: return
                     val info = identifySonyHeadphone(device) ?: return
-                    popupShownInCurrentSession = false
-                    connectToDevice(device, info, retries = 6)
+                    handleDeviceConnectedEvent(device, info)
+                }
+                BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED,
+                BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED -> {
+                    val state = intent.getIntExtra(BluetoothProfile.EXTRA_STATE, BluetoothProfile.STATE_DISCONNECTED)
+                    val device = extractDevice(intent) ?: return
+                    if (state == BluetoothProfile.STATE_CONNECTED) {
+                        val info = identifySonyHeadphone(device) ?: return
+                        handleDeviceConnectedEvent(device, info)
+                    }
                 }
                 BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
                     val device = extractDevice(intent) ?: return
-                    val currentAddress = BudsStateRepository.state.value.connectedDeviceAddress
+                    val currentAddress = activeDeviceAddress ?: BudsStateRepository.state.value.connectedDeviceAddress
                     val isActive = currentAddress != null && currentAddress == device.address
                     if (isActive || identifySonyHeadphone(device) != null) {
-                        sessionCounter++
-                        closeConnection("Tai nghe Sony đã ngắt kết nối")
+                        // Tránh ngắt nhầm khi profile còn sống hoặc thiết bị vẫn đang kết nối ACL
+                        if (!isDeviceAclConnected(device)) {
+                            sessionCounter++
+                            closeConnection("Tai nghe Sony đã ngắt kết nối")
+                        }
                     }
                 }
                 BluetoothAdapter.ACTION_STATE_CHANGED -> {
@@ -90,10 +111,30 @@ class BudsMonitorService : Service() {
                     if (state == BluetoothAdapter.STATE_OFF || state == BluetoothAdapter.STATE_TURNING_OFF) {
                         sessionCounter++
                         closeConnection("Bluetooth đã tắt")
+                    } else if (state == BluetoothAdapter.STATE_ON) {
+                        checkAlreadyConnectedDevice()
                     }
                 }
             }
         }
+    }
+
+    private fun handleDeviceConnectedEvent(device: BluetoothDevice, info: SonyDeviceInfo) {
+        val addr = device.address
+        // Bỏ qua sự kiện trùng (ACL + A2DP + HFP cùng nổ) nếu đang kết nối hoặc đã kết nối đúng thiết bị này
+        if (activeDeviceAddress == addr && activeSocket?.isConnected == true) {
+            if (!popupShownInCurrentSession) {
+                activeSocket?.let { sock ->
+                    serviceScope.launch { requestBatteryOnce(sock) }
+                }
+            }
+            return
+        }
+        if (connectingDeviceAddress == addr && connectionJob?.isActive == true) {
+            return
+        }
+        popupShownInCurrentSession = false
+        connectToDevice(device, info, retries = 8)
     }
 
     override fun onCreate() {
@@ -118,11 +159,28 @@ class BudsMonitorService : Service() {
             IntentFilter().apply {
                 addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
                 addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+                addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
+                addAction(BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED)
                 addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
             }
         )
 
         checkAlreadyConnectedDevice()
+        startConnectionWatchdog()
+    }
+
+    private fun startConnectionWatchdog() {
+        watchdogJob?.cancel()
+        watchdogJob = serviceScope.launch {
+            while (isActive) {
+                delay(10_000L)
+                val alreadyConnected = activeSocket?.isConnected == true
+                val isConnecting = connectionJob?.isActive == true
+                if (!alreadyConnected && !isConnecting) {
+                    checkAlreadyConnectedDevice()
+                }
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -234,8 +292,12 @@ class BudsMonitorService : Service() {
         val mySession = ++sessionCounter
         connectionJob?.cancel()
         pollingJob?.cancel()
+        runCatching { activeSocket?.close() }
+        activeSocket = null
         currentBattery = BatteryState()
         activeDeviceInfo = initialInfo
+        activeDeviceAddress = device.address
+        connectingDeviceAddress = device.address
 
         connectionJob = serviceScope.launch {
             BudsStateRepository.setConnecting(initialInfo, device.address)
@@ -245,35 +307,69 @@ class BudsMonitorService : Service() {
 
             for (attempt in 0 until retries) {
                 if (mySession != sessionCounter || !isActive) return@launch
-                delay(if (attempt == 0) 1200L else 2400L)
+                if (attempt > 0 && !isDeviceAclConnected(device)) {
+                    break
+                }
+                delay(if (attempt == 0) 900L else 1800L)
 
+                var openedSession = false
                 for (uuid in SonyProtocol.ALL_SONY_UUIDS) {
                     if (mySession != sessionCounter || !isActive) return@launch
-                    var socket: BluetoothSocket? = null
+                    val socket = openRfcommSocket(adapter, device, uuid) ?: continue
                     try {
-                        runCatching { adapter?.cancelDiscovery() }
-                        socket = device.createRfcommSocketToServiceRecord(uuid)
-                        socket.connect()
                         activeSocket = socket
+                        connectingDeviceAddress = null
                         BudsStateRepository.setConnected(initialInfo, device.address)
                         runSession(socket, device.name, initialInfo, mySession)
-                        return@launch
+                        openedSession = true
+                        break
                     } catch (_: IOException) {
-                        runCatching { socket?.close() }
+                        runCatching { socket.close() }
+                        if (activeSocket === socket) activeSocket = null
                     } catch (_: SecurityException) {
+                        connectingDeviceAddress = null
                         BudsStateRepository.setError("Thiếu quyền Bluetooth để kết nối RFCOMM.")
                         return@launch
                     }
                 }
+
+                // Nếu phiên kết thúc sớm mà chưa nhận được gói pin nào và tai nghe vẫn kết nối -> thử lại
+                if (openedSession) {
+                    if (currentBattery.hasAnyData || mySession != sessionCounter || !isDeviceAclConnected(device)) {
+                        return@launch
+                    }
+                    runCatching { activeSocket?.close() }
+                    activeSocket = null
+                    connectingDeviceAddress = device.address
+                }
             }
 
             if (mySession == sessionCounter) {
+                connectingDeviceAddress = null
+                activeDeviceAddress = null
                 BudsStateRepository.setDisconnected(
                     "Không mở được kênh RFCOMM với ${initialInfo.displayName} (hãy tạm đóng Sony Sound Connect nếu đang chạy)."
                 )
                 updateNotification("Đang chờ kết nối tai nghe Sony")
             }
         }
+    }
+
+    private fun openRfcommSocket(
+        adapter: BluetoothAdapter?,
+        device: BluetoothDevice,
+        uuid: java.util.UUID,
+    ): BluetoothSocket? {
+        runCatching { adapter?.cancelDiscovery() }
+        // Ưu tiên secure RFCOMM, nếu lỗi thử insecure RFCOMM (ổn định hơn trên một số bản ROM Android)
+        val secure = runCatching {
+            device.createRfcommSocketToServiceRecord(uuid).also { it.connect() }
+        }.getOrNull()
+        if (secure != null) return secure
+
+        return runCatching {
+            device.createInsecureRfcommSocketToServiceRecord(uuid).also { it.connect() }
+        }.getOrNull()
     }
 
     private suspend fun runSession(
@@ -286,33 +382,31 @@ class BudsMonitorService : Service() {
         val inp = socket.inputStream
         var resolvedInfo = initialInfo
 
-        out.write(SonyProtocol.init())
-        out.flush()
+        writePacket(out, SonyProtocol.init())
 
         var requested = false
+        var pollSeq = 1
         pollingJob?.cancel()
         pollingJob = serviceScope.launch {
             while (mySession == sessionCounter && isActive && socket.isConnected) {
-                delay(35_000L)
-                requestBatteryOnce(socket)
+                delay(if (overlayManager.isShowing) 3_000L else 6_000L)
+                requestBatteryOnce(socket, pollSeq++)
             }
         }
 
         while (mySession == sessionCounter && serviceScope.isActive) {
             val frame = SonyProtocol.readFrame(inp) ?: break
             if (frame.type != SonyProtocol.TYPE_ACK && frame.type != -1) {
-                out.write(SonyProtocol.ack(frame.seq))
-                out.flush()
+                runCatching { writePacket(out, SonyProtocol.ack(frame.seq)) }
             }
             if (!requested) {
                 requested = true
                 // Hỏi tên model thật từ firmware trước (nhận diện đúng kể cả khi người dùng đã đổi tên Bluetooth)
                 runCatching {
-                    out.write(SonyProtocol.deviceInfoModelRequest(1))
-                    out.flush()
+                    writePacket(out, SonyProtocol.deviceInfoModelRequest(1))
                     delay(120L)
                 }
-                requestBatteryOnce(socket)
+                requestBatteryOnce(socket, pollSeq++)
             }
 
             // Kiểm tra phản hồi tên model từ firmware Sony
@@ -361,18 +455,24 @@ class BudsMonitorService : Service() {
             }
         }
 
-        if (mySession == sessionCounter) {
+        if (mySession == sessionCounter && currentBattery.hasAnyData) {
             closeConnection("Mất kết nối RFCOMM với tai nghe Sony")
         }
     }
 
-    private suspend fun requestBatteryOnce(socket: BluetoothSocket) {
+    private fun writePacket(out: java.io.OutputStream, data: ByteArray) {
+        synchronized(writeLock) {
+            out.write(data)
+            out.flush()
+        }
+    }
+
+    private suspend fun requestBatteryOnce(socket: BluetoothSocket, startSeq: Int = 1) {
         runCatching {
             val out = socket.outputStream
-            SonyProtocol.batteryRequests(1).forEach { cmd ->
-                out.write(cmd)
-                out.flush()
-                delay(150L)
+            SonyProtocol.batteryRequests(startSeq).forEach { cmd ->
+                writePacket(out, cmd)
+                delay(100L)
             }
         }
     }
@@ -382,6 +482,8 @@ class BudsMonitorService : Service() {
         connectionJob?.cancel()
         runCatching { activeSocket?.close() }
         activeSocket = null
+        activeDeviceAddress = null
+        connectingDeviceAddress = null
         currentBattery = BatteryState()
         activeDeviceInfo = null
         popupShownInCurrentSession = false
@@ -392,14 +494,14 @@ class BudsMonitorService : Service() {
 
     private fun formatNotificationBattery(info: SonyDeviceInfo, bat: BatteryState): String {
         return if (info.formFactor == SonyFormFactor.TRUE_WIRELESS) {
-            val l = if (bat.left in 0..100) "L ${bat.left}%" else "L --"
-            val c = if (bat.case in 0..100) "Hộp ${bat.case}%" else "Hộp --"
-            val r = if (bat.right in 0..100) "R ${bat.right}%" else "R --"
+            val l = if (bat.left in 0..100) "L ${bat.left}%${if (bat.leftCharging) " ⚡" else ""}" else "L --"
+            val c = if (bat.case in 0..100) "Case ${bat.case}%${if (bat.caseCharging) " ⚡" else ""}" else "Case --"
+            val r = if (bat.right in 0..100) "R ${bat.right}%${if (bat.rightCharging) " ⚡" else ""}" else "R --"
             "${info.displayName}: $l • $c • $r"
         } else {
             val lvl = bat.primarySingleLevel
             val txt = if (lvl in 0..100) "$lvl%" else "--"
-            val chg = if (bat.primarySingleCharging && lvl in 0..100) " (đang sạc)" else ""
+            val chg = if (bat.primarySingleCharging && lvl in 0..100) " ⚡" else ""
             "${info.displayName}: Pin $txt$chg"
         }
     }
@@ -419,9 +521,10 @@ class BudsMonitorService : Service() {
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 "Theo dõi pin tai nghe Sony",
-                NotificationManager.IMPORTANCE_MIN,
+                NotificationManager.IMPORTANCE_LOW,
             ).apply {
                 description = "Tự động nhận diện và hiển thị Popup pin cho mọi tai nghe không dây Sony"
+                setShowBadge(false)
             }
             nm.createNotificationChannel(channel)
         }
@@ -435,7 +538,7 @@ class BudsMonitorService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         return Notification.Builder(this, CHANNEL_ID)
-            .setContentTitle("Sony Buds")
+            .setContentTitle(getString(R.string.app_name))
             .setContentText(text)
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
             .setContentIntent(openIntent)
@@ -450,6 +553,7 @@ class BudsMonitorService : Service() {
 
     override fun onDestroy() {
         sessionCounter++
+        watchdogJob?.cancel()
         runCatching { unregisterReceiver(bluetoothReceiver) }
         closeConnection("Dịch vụ nền đã dừng")
         BudsStateRepository.setServiceRunning(false)

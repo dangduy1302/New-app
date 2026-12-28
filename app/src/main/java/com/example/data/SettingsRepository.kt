@@ -57,8 +57,8 @@ class SettingsRepository(private val context: Context) {
             themeMode = theme,
             autoDismissSeconds = prefs[Keys.AUTO_DISMISS_SECONDS] ?: 8,
             position = pos,
-            autoShowOnConnect = prefs[Keys.AUTO_SHOW] ?: true,
-            showProductImages = prefs[Keys.SHOW_IMAGES] ?: true,
+            autoShowOnConnect = true,
+            showProductImages = true,
             previewModelCode = prefs[Keys.PREVIEW_MODEL]?.takeIf { it.isNotBlank() } ?: "WF-1000XM5",
         )
     }

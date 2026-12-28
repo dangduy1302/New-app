@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import android.os.Build
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,14 +14,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Layers
-import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -28,7 +26,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -42,12 +40,26 @@ import com.example.ui.theme.SonyGold
 fun PermissionsAndServiceCard(
     permissions: PermissionStatus,
     serviceRunning: Boolean,
-    onRequestBluetooth: () -> Unit,
-    onRequestOverlay: () -> Unit,
-    onRequestNotifications: () -> Unit,
+    onRequestNextPermission: () -> Unit,
     onToggleService: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val requiresBt = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val requiresNotif = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+
+    val totalCount = 1 + (if (requiresBt) 1 else 0) + (if (requiresNotif) 1 else 0)
+    val grantedCount = (if (permissions.hasOverlayPermission) 1 else 0) +
+        (if (requiresBt && permissions.hasBluetoothConnect) 1 else 0) +
+        (if (requiresNotif && permissions.hasNotificationPermission) 1 else 0)
+    val allGranted = grantedCount >= totalCount
+
+    val nextStepLabel = when {
+        requiresBt && !permissions.hasBluetoothConnect -> stringResource(R.string.perm_bluetooth_title)
+        requiresNotif && !permissions.hasNotificationPermission -> stringResource(R.string.perm_notif_title)
+        !permissions.hasOverlayPermission -> stringResource(R.string.perm_overlay_title)
+        else -> null
+    }
+
     LiquidGlassCard(
         modifier = modifier.fillMaxWidth(),
         cornerRadius = 30.dp,
@@ -82,46 +94,72 @@ fun PermissionsAndServiceCard(
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        PermissionRowItem(
-            icon = Icons.Rounded.Bluetooth,
-            title = stringResource(R.string.perm_bluetooth_title),
-            description = stringResource(R.string.perm_bluetooth_desc),
-            granted = permissions.hasBluetoothConnect,
-            onClick = onRequestBluetooth,
-            buttonTag = "grant_bt_button",
-        )
+        // Một dòng quyền gọn duy nhất — bấm vào sẽ tự động hướng dẫn cấp từng quyền còn thiếu
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .clickable(enabled = !allGranted, onClick = onRequestNextPermission)
+                .testTag("guided_permissions_row"),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    modifier = Modifier.size(40.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (allGranted) {
+                        HeyEmeraldBright.copy(alpha = 0.16f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant
+                    },
+                ) {
+                    Icon(
+                        imageVector = if (allGranted) Icons.Rounded.CheckCircle else Icons.Rounded.Security,
+                        contentDescription = null,
+                        tint = if (allGranted) HeyEmeraldBright else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(9.dp),
+                    )
+                }
 
-        HorizontalDivider(
-            modifier = Modifier.padding(vertical = 12.dp),
-            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
-        )
+                Spacer(modifier = Modifier.width(12.dp))
 
-        PermissionRowItem(
-            icon = Icons.Rounded.Layers,
-            title = stringResource(R.string.perm_overlay_title),
-            description = stringResource(R.string.perm_overlay_desc),
-            granted = permissions.hasOverlayPermission,
-            onClick = onRequestOverlay,
-            buttonTag = "grant_overlay_button",
-        )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (allGranted) "Đã cấp đủ quyền ($grantedCount/$totalCount)" else "Quyền ứng dụng ($grantedCount/$totalCount)",
+                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = if (nextStepLabel != null) {
+                            "Tiếp theo: $nextStepLabel"
+                        } else {
+                            "Sẵn sàng tự nhận diện & bật Popup"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            HorizontalDivider(
-                modifier = Modifier.padding(vertical = 12.dp),
-                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
-            )
-
-            PermissionRowItem(
-                icon = Icons.Rounded.NotificationsActive,
-                title = stringResource(R.string.perm_notif_title),
-                description = stringResource(R.string.perm_notif_desc),
-                granted = permissions.hasNotificationPermission,
-                onClick = onRequestNotifications,
-                buttonTag = "grant_notif_button",
-            )
+                if (!allGranted) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    LiquidGlassPillButton(
+                        text = stringResource(R.string.action_grant_permission),
+                        primary = false,
+                        height = 48.dp,
+                        onClick = onRequestNextPermission,
+                        testTag = "grant_next_permission_button",
+                    )
+                }
+            }
         }
 
-        Spacer(modifier = Modifier.height(18.dp))
+        Spacer(modifier = Modifier.height(16.dp))
 
         LiquidGlassPillButton(
             text = if (serviceRunning) {
@@ -161,74 +199,6 @@ fun PermissionsAndServiceCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun PermissionRowItem(
-    icon: ImageVector,
-    title: String,
-    description: String,
-    granted: Boolean,
-    onClick: () -> Unit,
-    buttonTag: String,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Surface(
-            modifier = Modifier.size(40.dp),
-            shape = RoundedCornerShape(14.dp),
-            color = if (granted) {
-                HeyEmeraldBright.copy(alpha = 0.16f)
-            } else {
-                MaterialTheme.colorScheme.surfaceVariant
-            },
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (granted) HeyEmeraldBright else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(9.dp),
-            )
-        }
-
-        Spacer(modifier = Modifier.width(12.dp))
-
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                text = description,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-
-        Spacer(modifier = Modifier.width(8.dp))
-
-        if (granted) {
-            Icon(
-                imageVector = Icons.Rounded.CheckCircle,
-                contentDescription = stringResource(R.string.action_granted),
-                tint = HeyEmeraldBright,
-                modifier = Modifier
-                    .size(26.dp)
-                    .testTag(buttonTag),
-            )
-        } else {
-            LiquidGlassPillButton(
-                text = stringResource(R.string.action_grant_permission),
-                primary = false,
-                height = 48.dp,
-                onClick = onClick,
-                testTag = buttonTag,
-            )
         }
     }
 }

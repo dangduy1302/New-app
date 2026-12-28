@@ -1,5 +1,5 @@
 {
-  "name": "Sony Buds",
+  "name": "Sony Fast Pair",
   "description": "HeyMelody-style auto-detecting battery popup and device monitor for all Sony wireless headphones and earbuds.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

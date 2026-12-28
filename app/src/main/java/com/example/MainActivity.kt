@@ -105,17 +105,40 @@ fun SonyBudsAppScreen(
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var showInAppPreviewDialog by rememberSaveable { mutableStateOf(false) }
-
-    val permissionsLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions(),
-    ) {
-        viewModel.refreshEnvironment()
-    }
+    var autoGuideOverlayAfterRuntime by rememberSaveable { mutableStateOf(false) }
 
     val overlayLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
     ) {
         viewModel.refreshEnvironment()
+    }
+
+    val permissionsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        viewModel.refreshEnvironment()
+        if (autoGuideOverlayAfterRuntime) {
+            autoGuideOverlayAfterRuntime = false
+            val btOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) ==
+                    android.content.pm.PackageManager.PERMISSION_GRANTED
+            } else {
+                true
+            }
+            val notifOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+                    android.content.pm.PackageManager.PERMISSION_GRANTED
+            } else {
+                true
+            }
+            if (btOk && notifOk && !Settings.canDrawOverlays(context)) {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:${context.packageName}"),
+                )
+                overlayLauncher.launch(intent)
+            }
+        }
     }
 
     DisposableEffect(lifecycleOwner) {
@@ -128,30 +151,32 @@ fun SonyBudsAppScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    fun requestBluetoothPermission() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val perms = mutableListOf(Manifest.permission.BLUETOOTH_CONNECT)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                perms += Manifest.permission.POST_NOTIFICATIONS
-            }
-            permissionsLauncher.launch(perms.toTypedArray())
-        } else {
-            viewModel.refreshEnvironment()
-        }
-    }
-
-    fun requestNotificationPermission() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            permissionsLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
-        }
-    }
-
     fun requestOverlayPermission() {
         val intent = Intent(
             Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
             Uri.parse("package:${context.packageName}"),
         )
         overlayLauncher.launch(intent)
+    }
+
+    fun requestNextMissingPermission() {
+        val missingRuntime = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !uiState.permissions.hasBluetoothConnect) {
+            missingRuntime += Manifest.permission.BLUETOOTH_CONNECT
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !uiState.permissions.hasNotificationPermission) {
+            missingRuntime += Manifest.permission.POST_NOTIFICATIONS
+        }
+        if (missingRuntime.isNotEmpty()) {
+            autoGuideOverlayAfterRuntime = !uiState.permissions.hasOverlayPermission
+            permissionsLauncher.launch(missingRuntime.toTypedArray())
+            return
+        }
+        if (!uiState.permissions.hasOverlayPermission) {
+            requestOverlayPermission()
+        } else {
+            viewModel.refreshEnvironment()
+        }
     }
 
     fun handlePreviewPopup(fromCustomizeTab: Boolean = false) {
@@ -282,15 +307,11 @@ fun SonyBudsAppScreen(
                                     uiState = uiState,
                                     onPreviewPopup = { handlePreviewPopup(fromCustomizeTab = false) },
                                     onRefreshBattery = { viewModel.refreshBattery() },
-                                    onRequestBluetooth = ::requestBluetoothPermission,
-                                    onRequestOverlay = ::requestOverlayPermission,
-                                    onRequestNotifications = ::requestNotificationPermission,
+                                    onRequestNextPermission = ::requestNextMissingPermission,
                                     onToggleService = ::handleToggleService,
                                 )
                             } else {
-                                val selectedPreset = SonyDeviceCatalog.previewPresets.firstOrNull {
-                                    it.modelCode.equals(uiState.settings.previewModelCode, ignoreCase = true)
-                                } ?: SonyDeviceCatalog.previewPresets.first()
+                                val selectedPreset = viewModel.resolvePreviewDevice(uiState)
                                 val sampleBattery = viewModel.resolvePreviewBattery(selectedPreset, uiState)
 
                                 PopupCustomizeScreen(
@@ -300,10 +321,7 @@ fun SonyBudsAppScreen(
                                     onThemeModeChange = viewModel::setThemeMode,
                                     onAutoDismissChange = viewModel::setAutoDismissSeconds,
                                     onPositionChange = viewModel::setPopupPosition,
-                                    onAutoShowChange = viewModel::setAutoShowOnConnect,
-                                    onShowImagesChange = viewModel::setShowProductImages,
-                                    onPreviewModelChange = viewModel::setPreviewModelCode,
-                                    onTriggerOverlayPreview = { handlePreviewPopup(fromCustomizeTab = true) },
+                                    onTriggerOverlayPreview = { handlePreviewPopup(fromCustomizeTab = false) },
                                 )
                             }
                         }
@@ -348,14 +366,12 @@ private fun HomeDashboardContent(
     uiState: MainUiState,
     onPreviewPopup: () -> Unit,
     onRefreshBattery: () -> Unit,
-    onRequestBluetooth: () -> Unit,
-    onRequestOverlay: () -> Unit,
-    onRequestNotifications: () -> Unit,
+    onRequestNextPermission: () -> Unit,
     onToggleService: () -> Unit,
 ) {
     BatteryShowcaseCard(
         liveState = uiState.liveState,
-        showProductImages = uiState.settings.showProductImages,
+        showProductImages = true,
         onPreviewPopup = onPreviewPopup,
         onRefreshBattery = onRefreshBattery,
     )
@@ -363,9 +379,7 @@ private fun HomeDashboardContent(
     PermissionsAndServiceCard(
         permissions = uiState.permissions,
         serviceRunning = uiState.liveState.serviceRunning,
-        onRequestBluetooth = onRequestBluetooth,
-        onRequestOverlay = onRequestOverlay,
-        onRequestNotifications = onRequestNotifications,
+        onRequestNextPermission = onRequestNextPermission,
         onToggleService = onToggleService,
     )
 

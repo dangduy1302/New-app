@@ -85,7 +85,7 @@ fun PairedDevicesCard(
             }
             else -> {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    devices.take(8).forEach { device ->
+                    devices.take(4).forEach { device ->
                         PairedDeviceRow(device)
                     }
                 }

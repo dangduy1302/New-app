@@ -634,12 +634,42 @@ private fun BatteryUnitTile(
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.5.sp),
-            color = secondaryTextColor,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-        )
+        val isBudSideBadge = motionKind == ComposeMotionKind.LEFT_BUD || motionKind == ComposeMotionKind.RIGHT_BUD
+        if (isBudSideBadge) {
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFFD93025)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = primaryTextColor,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                )
+            }
+        } else {
+            Box(
+                modifier = Modifier.height(20.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = primaryTextColor,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                )
+            }
+        }
     }
 }

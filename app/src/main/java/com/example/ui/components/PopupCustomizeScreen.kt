@@ -1,10 +1,7 @@
 package com.example.ui.components
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -13,41 +10,21 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.R
 import com.example.bluetooth.BatteryState
-import com.example.bluetooth.SonyDeviceCatalog
 import com.example.bluetooth.SonyDeviceInfo
 import com.example.data.PopupPosition
 import com.example.data.PopupSettings
 import com.example.data.PopupThemeMode
-import com.example.ui.theme.HeyEmeraldBright
 import com.example.ui.theme.ObsidianInk
 import com.example.ui.theme.PorcelainText
 
@@ -60,9 +37,6 @@ fun PopupCustomizeScreen(
     onThemeModeChange: (PopupThemeMode) -> Unit,
     onAutoDismissChange: (Int) -> Unit,
     onPositionChange: (PopupPosition) -> Unit,
-    onAutoShowChange: (Boolean) -> Unit,
-    onShowImagesChange: (Boolean) -> Unit,
-    onPreviewModelChange: (String) -> Unit,
     onTriggerOverlayPreview: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -71,7 +45,6 @@ fun PopupCustomizeScreen(
         PopupThemeMode.DARK_OBSIDIAN -> true
         PopupThemeMode.FOLLOW_SYSTEM -> isSystemInDarkTheme()
     }
-    val isDarkApp = MaterialTheme.colorScheme.surface.luminance() < 0.4f
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -82,22 +55,12 @@ fun PopupCustomizeScreen(
             deviceInfo = previewDevice,
             battery = previewBattery,
             isDarkCard = isDarkPreview,
-            showProductImages = settings.showProductImages,
+            showProductImages = true,
             onDismiss = {},
             onOpenDetails = onTriggerOverlayPreview,
         )
 
-        LiquidGlassPillButton(
-            text = stringResource(R.string.action_preview_popup),
-            leadingIcon = Icons.Rounded.OpenInNew,
-            primary = true,
-            height = 52.dp,
-            onClick = onTriggerOverlayPreview,
-            modifier = Modifier.fillMaxWidth(),
-            testTag = "show_real_overlay_button",
-        )
-
-        // Theme & Behavior Glass Card
+        // Theme & Behavior Glass Card (giữ đúng 3 mục: Giao diện, Vị trí, Tự động đóng)
         LiquidGlassCard(
             modifier = Modifier.fillMaxWidth(),
             cornerRadius = 30.dp,
@@ -131,33 +94,6 @@ fun PopupCustomizeScreen(
                         selected = settings.themeMode == PopupThemeMode.FOLLOW_SYSTEM,
                         onClick = { onThemeModeChange(PopupThemeMode.FOLLOW_SYSTEM) },
                         testTag = "theme_system_chip",
-                    )
-                }
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Hiển thị ảnh tai nghe & hộp sạc",
-                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = "Tự chọn ảnh tai nghe chụp tai hoặc earbuds theo đúng dòng Sony",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Switch(
-                        checked = settings.showProductImages,
-                        onCheckedChange = onShowImagesChange,
-                        colors = monochromeSwitchColors(isDarkApp),
-                        modifier = Modifier.testTag("toggle_product_images"),
                     )
                 }
 
@@ -203,91 +139,10 @@ fun PopupCustomizeScreen(
                         )
                     }
                 }
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Tự bật Popup khi kết nối",
-                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = "Tự động hiện thẻ pin đúng tên model Sony khi vừa kết nối",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Switch(
-                        checked = settings.autoShowOnConnect,
-                        onCheckedChange = onAutoShowChange,
-                        colors = monochromeSwitchColors(isDarkApp),
-                        modifier = Modifier.testTag("toggle_auto_show"),
-                    )
-                }
-            }
-        }
-
-        // Model Preview Card
-        LiquidGlassCard(
-            modifier = Modifier.fillMaxWidth(),
-            cornerRadius = 30.dp,
-            contentPadding = 20.dp,
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Verified,
-                        contentDescription = null,
-                        tint = HeyEmeraldBright,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Text(
-                        text = "Xem thử theo từng dòng Sony",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-                Text(
-                    text = "Ứng dụng tự nhận diện tất cả tai nghe không dây Sony và đổi tên + bố cục Popup tự động:",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    SonyDeviceCatalog.previewPresets.forEach { preset ->
-                        LiquidGlassChip(
-                            label = preset.displayName.removePrefix("Sony "),
-                            selected = settings.previewModelCode.equals(preset.modelCode, ignoreCase = true),
-                            onClick = { onPreviewModelChange(preset.modelCode) },
-                            testTag = "preset_${preset.modelCode.lowercase().replace(" ", "_")}_chip",
-                        )
-                    }
-                }
             }
         }
     }
 }
-
-@Composable
-private fun monochromeSwitchColors(isDark: Boolean) = SwitchDefaults.colors(
-    checkedThumbColor = if (isDark) Color(0xFF09090B) else Color.White,
-    checkedTrackColor = if (isDark) Color.White else Color(0xFF09090B),
-    uncheckedThumbColor = if (isDark) Color(0xFFD4D4DC) else Color.White,
-    uncheckedTrackColor = if (isDark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.14f),
-    uncheckedBorderColor = Color.Transparent,
-)
 
 @Composable
 fun HeyMelodyCardMockPreview(

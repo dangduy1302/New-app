@@ -13,6 +13,7 @@ import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -165,17 +166,50 @@ class FloatingProductUnitView(
         )
         addView(readoutRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
-        labelView = TextView(context).apply {
-            text = labelText
-            textSize = 11.5f
-            typeface = Typeface.create(sansFont ?: Typeface.DEFAULT, Typeface.NORMAL)
-            setTextColor(if (isDark) 0xFFA1A1AA.toInt() else 0xFF6E6E73.toInt())
-            gravity = Gravity.CENTER
-            includeFontPadding = false
-            maxLines = 1
-            setPadding(0, (6 * d).toInt(), 0, 0)
+        val labelRowHeightPx = (20 * d).toInt()
+        val labelTextColor = if (isDark) 0xFFFFFFFF.toInt() else 0xFF09090B.toInt()
+        val isBudSideBadge = motionKind == ProductMotionKind.LEFT_BUD || motionKind == ProductMotionKind.RIGHT_BUD
+        if (isBudSideBadge) {
+            val badgeContainer = FrameLayout(context).apply {
+                setPadding(0, (6 * d).toInt(), 0, 0)
+            }
+            labelView = TextView(context).apply {
+                text = labelText
+                textSize = 11f
+                typeface = Typeface.create(sansFont ?: Typeface.DEFAULT_BOLD, Typeface.BOLD)
+                setTextColor(labelTextColor)
+                gravity = Gravity.CENTER
+                includeFontPadding = false
+                maxLines = 1
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(0xFFD93025.toInt())
+                }
+            }
+            badgeContainer.addView(
+                labelView,
+                FrameLayout.LayoutParams(labelRowHeightPx, labelRowHeightPx, Gravity.CENTER),
+            )
+            addView(badgeContainer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        } else {
+            val textWrap = FrameLayout(context).apply {
+                setPadding(0, (6 * d).toInt(), 0, 0)
+            }
+            labelView = TextView(context).apply {
+                text = labelText
+                textSize = 12f
+                typeface = Typeface.create(sansFont ?: Typeface.DEFAULT_BOLD, Typeface.BOLD)
+                setTextColor(labelTextColor)
+                gravity = Gravity.CENTER
+                includeFontPadding = false
+                maxLines = 1
+            }
+            textWrap.addView(
+                labelView,
+                FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, labelRowHeightPx, Gravity.CENTER),
+            )
+            addView(textWrap, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
-        addView(labelView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     }
 
     fun playEntranceAndShowcase(delayMs: Long) {
