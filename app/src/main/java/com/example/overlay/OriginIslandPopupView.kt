@@ -30,13 +30,11 @@ import com.example.bluetooth.SonyFormFactor
 import kotlin.math.abs
 
 /**
- * Popup "Trên đảo" phiên bản thả xuống ngay dưới thanh trạng thái / camera OriginOS:
- * - Không đè lên đồng hồ, biểu tượng OriginOS hay giọt nước camera.
- * - Hiệu ứng 2 nhịp mượt mà:
- *   1) Viên tròn đen nhỏ rớt nhẹ từ vùng camera xuống dưới thanh trạng thái.
- *   2) Thanh đen dãn ra 2 bên nếu kết nối 2 tai (hoặc chỉ 1 bên L/R nếu kết nối 1 tai).
- * - Khi đóng: co ngang về viên tròn rồi kéo ngược lên trên và mờ dần.
- * - Nhận initialBattery ngay khi tạo để tuyệt đối không bị nháy 2 tai khi chỉ kết nối 1 tai.
+ * Popup "Trên đảo" thả xuống ngay dưới thanh trạng thái / camera OriginOS:
+ * - Tách riêng dropAnimator (vị trí Y + độ mờ alpha) và wingsAnimator (dãn 2 cánh L/R)
+ *   để các gói pin cập nhật liên tiếp TUYỆT ĐỐI không bao giờ làm kẹt popup mờ hoặc dính lên thanh trạng thái.
+ * - Chỉ khởi động lại hiệu ứng cánh khi thực sự đổi trạng thái 1 tai <-> 2 tai.
+ * - Nền đen tuyền 100%, không chấm xanh, không tên model, không pin Case.
  */
 @SuppressLint("ViewConstructor")
 class OriginIslandPopupView(
@@ -62,12 +60,12 @@ class OriginIslandPopupView(
         style = Paint.Style.FILL
     }
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0x2EFFFFFF
+        color = 0x33FFFFFF
         style = Paint.Style.STROKE
-        strokeWidth = 0.75f * d
+        strokeWidth = 0.8f * d
     }
     private val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0x4DFFFFFF
+        color = 0x59FFFFFF
         style = Paint.Style.FILL
     }
 
@@ -90,10 +88,11 @@ class OriginIslandPopupView(
     private var rightExpand = 0f
     private var targetLeftExpand = 0f
     private var targetRightExpand = 0f
-    private var dropOffsetY = 0f
-    private var currentAlpha = 1f
 
-    private var activeAnim: Animator? = null
+    // Tách rời hoàn toàn 2 animator để cập nhật pin không bao giờ ngắt drop/alpha!
+    private var dropAnimator: ValueAnimator? = null
+    private var wingsAnimator: ValueAnimator? = null
+    private var collapseAnimatorSet: AnimatorSet? = null
     private var isCollapsing = false
     private var hasAppeared = false
 
@@ -175,7 +174,6 @@ class OriginIslandPopupView(
         addView(leftWing, LayoutParams(LayoutParams.WRAP_CONTENT, pillHeightPx))
         addView(rightWing, LayoutParams(LayoutParams.WRAP_CONTENT, pillHeightPx))
 
-        // Khởi tạo ngay theo dữ liệu pin thực tế để tránh nháy 2 tai khi chỉ kết nối 1 tai
         updateDeviceAndBattery(deviceInfo, initialBattery)
     }
 
@@ -262,6 +260,9 @@ class OriginIslandPopupView(
         deviceInfo = newInfo
         configureForFormFactor(newInfo.formFactor)
 
+        val prevLeftTarget = targetLeftExpand
+        val prevRightTarget = targetRightExpand
+
         if (newInfo.formFactor == SonyFormFactor.TRUE_WIRELESS) {
             val hasL = isBudActive(battery.left, battery.leftCharging)
             val hasR = isBudActive(battery.right, battery.rightCharging)
@@ -278,8 +279,18 @@ class OriginIslandPopupView(
         }
 
         requestLayout()
-        if (hasAppeared && !isCollapsing) {
-            animateWingsTo(targetLeftExpand, targetRightExpand, durationMs = 340L, overshoot = true)
+        invalidate()
+
+        val targetsChanged = prevLeftTarget != targetLeftExpand || prevRightTarget != targetRightExpand
+        // CHỈ chạy lại animation cánh khi số tai hiển thị thực sự thay đổi!
+        // TUYỆT ĐỐI không chạm vào dropAnimator (alpha / translationY) khi nhận gói pin tiếp theo.
+        if (hasAppeared && !isCollapsing && targetsChanged) {
+            startWingsAnimation(
+                toLeft = targetLeftExpand,
+                toRight = targetRightExpand,
+                delayMs = 0L,
+                durationMs = 340L,
+            )
         }
     }
 
@@ -296,19 +307,14 @@ class OriginIslandPopupView(
         bolt.visibility = if (charging && valid) View.VISIBLE else View.GONE
     }
 
-    /**
-     * Hiệu ứng 2 nhịp:
-     * 1) Rớt từ vùng camera xuống dưới thanh trạng thái thành viên tròn đen nhỏ.
-     * 2) Dãn ra 2 bên (2 tai) hoặc chỉ 1 bên L/R (1 tai).
-     */
     fun animateExpandIn(animate: Boolean = true) {
         hasAppeared = true
         isCollapsing = false
-        activeAnim?.cancel()
+        dropAnimator?.cancel()
+        wingsAnimator?.cancel()
+        collapseAnimatorSet?.cancel()
 
         if (!animate) {
-            dropOffsetY = 0f
-            currentAlpha = 1f
             alpha = 1f
             translationY = 0f
             leftExpand = targetLeftExpand
@@ -319,8 +325,6 @@ class OriginIslandPopupView(
         }
 
         val startDrop = -dropDistancePx.toFloat().coerceAtLeast(24f * d)
-        dropOffsetY = startDrop
-        currentAlpha = 0f
         alpha = 0f
         translationY = startDrop
         leftExpand = 0f
@@ -331,50 +335,83 @@ class OriginIslandPopupView(
         post {
             if (isCollapsing) return@post
 
-            val dropAnim = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 210L
+            dropAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 200L
                 interpolator = DecelerateInterpolator(1.6f)
                 addUpdateListener { anim ->
                     val t = anim.animatedValue as Float
-                    dropOffsetY = startDrop * (1f - t)
-                    translationY = dropOffsetY
-                    currentAlpha = (t * 1.6f).coerceIn(0f, 1f)
-                    alpha = currentAlpha
-                    invalidate()
+                    translationY = startDrop * (1f - t)
+                    alpha = (t * 1.4f).coerceIn(0f, 1f)
                 }
-            }
-
-            val expandAnim = ValueAnimator.ofFloat(0f, 1f).apply {
-                startDelay = 150L
-                duration = 360L
-                interpolator = OvershootInterpolator(1.0f)
-                addUpdateListener { anim ->
-                    val t = anim.animatedValue as Float
-                    leftExpand = (targetLeftExpand * t).coerceAtLeast(0f)
-                    rightExpand = (targetRightExpand * t).coerceAtLeast(0f)
-                    applyWingVisuals()
-                    invalidate()
-                }
-            }
-
-            activeAnim = AnimatorSet().apply {
-                playTogether(dropAnim, expandAnim)
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) {
+                        if (!isCollapsing) {
+                            translationY = 0f
+                            alpha = 1f
+                        }
+                    }
+                })
                 start()
             }
+
+            startWingsAnimation(
+                toLeft = targetLeftExpand,
+                toRight = targetRightExpand,
+                delayMs = 140L,
+                durationMs = 360L,
+            )
+        }
+    }
+
+    private fun startWingsAnimation(
+        toLeft: Float,
+        toRight: Float,
+        delayMs: Long,
+        durationMs: Long,
+    ) {
+        wingsAnimator?.cancel()
+        val fromLeft = leftExpand
+        val fromRight = rightExpand
+        wingsAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            startDelay = delayMs
+            duration = durationMs
+            interpolator = OvershootInterpolator(0.95f)
+            addUpdateListener { anim ->
+                val t = anim.animatedValue as Float
+                leftExpand = (fromLeft + (toLeft - fromLeft) * t).coerceAtLeast(0f)
+                rightExpand = (fromRight + (toRight - fromRight) * t).coerceAtLeast(0f)
+                applyWingVisuals()
+                invalidate()
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (!isCollapsing) {
+                        leftExpand = targetLeftExpand
+                        rightExpand = targetRightExpand
+                        applyWingVisuals()
+                        invalidate()
+                    }
+                }
+            })
+            start()
         }
     }
 
     fun animateCollapseOut(onEnd: () -> Unit) {
         if (isCollapsing) return
         isCollapsing = true
-        activeAnim?.cancel()
+        dropAnimator?.cancel()
+        wingsAnimator?.cancel()
+        collapseAnimatorSet?.cancel()
 
         val fromLeft = leftExpand
         val fromRight = rightExpand
+        val fromAlpha = alpha
+        val fromY = translationY
         val endDrop = -dropDistancePx.toFloat().coerceAtLeast(24f * d)
 
         val collapseAnim = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 190L
+            duration = 180L
             interpolator = DecelerateInterpolator(1.5f)
             addUpdateListener { anim ->
                 val t = anim.animatedValue as Float
@@ -386,19 +423,17 @@ class OriginIslandPopupView(
         }
 
         val liftAnim = ValueAnimator.ofFloat(0f, 1f).apply {
-            startDelay = 120L
-            duration = 180L
+            startDelay = 110L
+            duration = 170L
             interpolator = AccelerateDecelerateInterpolator()
             addUpdateListener { anim ->
                 val t = anim.animatedValue as Float
-                dropOffsetY = endDrop * t
-                translationY = dropOffsetY
-                currentAlpha = (1f - t).coerceIn(0f, 1f)
-                alpha = currentAlpha
+                translationY = fromY + (endDrop - fromY) * t
+                alpha = (fromAlpha * (1f - t)).coerceIn(0f, 1f)
             }
         }
 
-        activeAnim = AnimatorSet().apply {
+        collapseAnimatorSet = AnimatorSet().apply {
             playTogether(collapseAnim, liftAnim)
             addListener(object : AnimatorListenerAdapter() {
                 private var cancelled = false
@@ -410,29 +445,6 @@ class OriginIslandPopupView(
                     if (!cancelled) onEnd()
                 }
             })
-            start()
-        }
-    }
-
-    private fun animateWingsTo(
-        toLeft: Float,
-        toRight: Float,
-        durationMs: Long,
-        overshoot: Boolean,
-    ) {
-        activeAnim?.cancel()
-        val fromLeft = leftExpand
-        val fromRight = rightExpand
-        activeAnim = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = durationMs
-            interpolator = if (overshoot) OvershootInterpolator(0.95f) else DecelerateInterpolator(1.6f)
-            addUpdateListener { anim ->
-                val t = anim.animatedValue as Float
-                leftExpand = (fromLeft + (toLeft - fromLeft) * t).coerceAtLeast(0f)
-                rightExpand = (fromRight + (toRight - fromRight) * t).coerceAtLeast(0f)
-                applyWingVisuals()
-                invalidate()
-            }
             start()
         }
     }
@@ -454,7 +466,6 @@ class OriginIslandPopupView(
         rightWing.measure(wChildSpec, hSpec)
 
         val maxWing = maxOf(leftWing.measuredWidth, rightWing.measuredWidth)
-        // Đệm 20dp mỗi bên để hiệu ứng overshoot không bị cắt mép cửa sổ
         val desiredWidth = baseCircleWidthPx + maxWing * 2 + (40 * d).toInt()
         val finalW = resolveSize(desiredWidth, widthMeasureSpec)
         setMeasuredDimension(finalW, pillHeightPx + (4 * d).toInt())
@@ -549,7 +560,6 @@ class OriginIslandPopupView(
         canvas.clipPath(pillPath)
         super.dispatchDraw(canvas)
 
-        // Vạch chấm ngăn cách mảnh ở giữa khi hiển thị đồng thời cả 2 bên
         val showDivider = leftExpand > 0.45f && rightExpand > 0.45f
         if (showDivider) {
             dividerPaint.alpha = (((minOf(leftExpand, rightExpand) - 0.45f) / 0.4f).coerceIn(0f, 1f) * 90).toInt()
@@ -604,8 +614,12 @@ class OriginIslandPopupView(
     override fun performClick(): Boolean = super.performClick()
 
     override fun onDetachedFromWindow() {
-        activeAnim?.cancel()
-        activeAnim = null
+        dropAnimator?.cancel()
+        dropAnimator = null
+        wingsAnimator?.cancel()
+        wingsAnimator = null
+        collapseAnimatorSet?.cancel()
+        collapseAnimatorSet = null
         stopFloatAnimations()
         super.onDetachedFromWindow()
     }

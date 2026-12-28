@@ -54,11 +54,14 @@ class BudsMonitorService : Service() {
         private const val NOTIFICATION_ID = 1001
         private const val PREFS_YIELD = "sony_buds_yield_state"
         private const val KEY_YIELDED_ADDRESS = "yielded_address"
+        private const val KEY_YIELDED_AT_MS = "yielded_at_ms"
+        private const val KEY_LAST_SONY_ADDRESS = "last_sony_address"
 
         // Thời gian chờ ngắn để tai nghe Sony kết thúc đợt gửi và xả sạch bộ đệm MDR trước khi đóng RFCOMM
         private const val YIELD_DRAIN_COMPLETE_MS = 350L
         private const val YIELD_DRAIN_PARTIAL_MS = 650L
-        private const val YIELD_MAX_SESSION_MS = 3_800L
+        private const val YIELD_MAX_SESSION_MS = 5_500L
+        private const val YIELD_STALE_RECONNECT_MS = 4_000L
         // Tránh nháy 2 tai khi BAT_CASE về trước BAT_DUAL
         private const val POPUP_WAIT_BUD_FALLBACK_MS = 450L
     }
@@ -108,13 +111,19 @@ class BudsMonitorService : Service() {
         applicationContext.getSharedPreferences(PREFS_YIELD, Context.MODE_PRIVATE)
     }
 
+    @Volatile
+    private var lastSocketOpenedAtMs = 0L
+
     private fun saveYieldedAddress(address: String?) {
         releasedForAddress = address
         runCatching {
+            val editor = yieldPrefs.edit()
             if (address == null) {
-                yieldPrefs.edit().remove(KEY_YIELDED_ADDRESS).apply()
+                editor.remove(KEY_YIELDED_ADDRESS).remove(KEY_YIELDED_AT_MS).apply()
             } else {
-                yieldPrefs.edit().putString(KEY_YIELDED_ADDRESS, address).apply()
+                editor.putString(KEY_YIELDED_ADDRESS, address)
+                    .putLong(KEY_YIELDED_AT_MS, System.currentTimeMillis())
+                    .apply()
             }
         }
     }
@@ -122,13 +131,33 @@ class BudsMonitorService : Service() {
     private fun loadYieldedAddress(): String? =
         runCatching { yieldPrefs.getString(KEY_YIELDED_ADDRESS, null) }.getOrNull()
 
+    private fun loadYieldedAtMs(): Long =
+        runCatching { yieldPrefs.getLong(KEY_YIELDED_AT_MS, 0L) }.getOrDefault(0L)
+
+    private fun saveLastSonyAddress(address: String?) {
+        if (address.isNullOrBlank()) return
+        runCatching { yieldPrefs.edit().putString(KEY_LAST_SONY_ADDRESS, address).apply() }
+    }
+
+    private fun loadLastSonyAddress(): String? =
+        runCatching { yieldPrefs.getString(KEY_LAST_SONY_ADDRESS, null) }.getOrNull()
+
     private val bluetoothReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
                 BluetoothDevice.ACTION_ACL_CONNECTED -> {
                     val device = extractDevice(intent) ?: return
-                    val info = identifySonyHeadphone(device) ?: return
-                    handleDeviceConnectedEvent(device, info)
+                    val info = identifySonyHeadphone(device)
+                    if (info != null) {
+                        handleDeviceConnectedEvent(device, info, isFreshAclConnect = true)
+                    } else {
+                        // Một số ROM Android bắn ACL_CONNECTED khi name/uuids chưa kịp nạp -> thử nhận diện lại sau 550ms
+                        serviceScope.launch {
+                            delay(550L)
+                            val retryInfo = identifySonyHeadphone(device) ?: return@launch
+                            handleDeviceConnectedEvent(device, retryInfo, isFreshAclConnect = true)
+                        }
+                    }
                 }
                 BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED,
                 BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED -> {
@@ -136,7 +165,7 @@ class BudsMonitorService : Service() {
                     val device = extractDevice(intent) ?: return
                     if (state == BluetoothProfile.STATE_CONNECTED) {
                         val info = identifySonyHeadphone(device) ?: return
-                        handleDeviceConnectedEvent(device, info)
+                        handleDeviceConnectedEvent(device, info, isFreshAclConnect = false)
                     }
                 }
                 BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
@@ -167,16 +196,37 @@ class BudsMonitorService : Service() {
         }
     }
 
-    private fun handleDeviceConnectedEvent(device: BluetoothDevice, info: SonyDeviceInfo) {
+    private fun handleDeviceConnectedEvent(
+        device: BluetoothDevice,
+        info: SonyDeviceInfo,
+        isFreshAclConnect: Boolean,
+    ) {
         serviceScope.launch {
             val settings = ensureSettingsLoaded()
             val addr = device.address
-            // Đã nhường kênh cho Sony Sound Connect (kể cả khi service vừa được hệ thống khởi động lại) -> tuyệt đối không chiếm lại
-            if (settings.yieldToSoundConnect && (releasedForAddress == addr || loadYieldedAddress() == addr)) {
+            saveLastSonyAddress(addr)
+
+            val savedYield = releasedForAddress ?: loadYieldedAddress()
+            val yieldedElapsed = System.currentTimeMillis() - loadYieldedAtMs()
+            val isStaleYieldFromPriorConnection = isFreshAclConnect &&
+                savedYield == addr &&
+                yieldedElapsed > YIELD_STALE_RECONNECT_MS
+
+            // Nếu đây là lần kết nối Bluetooth vật lý mới (sau khi tháo/đóng hộp), xóa cờ nhường cũ để hiện popup 10/10
+            if (isStaleYieldFromPriorConnection) {
+                saveYieldedAddress(null)
+            } else if (settings.yieldToSoundConnect && savedYield == addr) {
                 releasedForAddress = addr
                 return@launch
             }
-            if (activeDeviceAddress == addr && activeSocket?.isConnected == true) {
+
+            // Nếu ACL vừa nối lại thực sự nhưng socket cũ bị treo lâu (>4s) thì đóng socket cũ và nối lại
+            val socketAgeMs = System.currentTimeMillis() - lastSocketOpenedAtMs
+            val hasHealthySocket = activeDeviceAddress == addr &&
+                activeSocket?.isConnected == true &&
+                !(isFreshAclConnect && socketAgeMs > 4_000L)
+
+            if (hasHealthySocket) {
                 if (!popupShownInCurrentSession) {
                     activeSocket?.let { sock ->
                         requestBatteryMinimal(sock, yieldMode = settings.yieldToSoundConnect, formFactor = info.formFactor)
@@ -184,13 +234,13 @@ class BudsMonitorService : Service() {
                 }
                 return@launch
             }
-            if (connectingDeviceAddress == addr && connectionJob?.isActive == true) {
+            if (connectingDeviceAddress == addr && connectionJob?.isActive == true && !isFreshAclConnect) {
                 return@launch
             }
             saveYieldedAddress(null)
             isReleasingSocket = false
             popupShownInCurrentSession = false
-            val maxRetries = if (settings.yieldToSoundConnect) 2 else 8
+            val maxRetries = if (settings.yieldToSoundConnect) 4 else 8
             connectToDevice(device, info, retries = maxRetries)
         }
     }
@@ -396,10 +446,20 @@ class BudsMonitorService : Service() {
             device.uuids?.map { it.uuid.toString() }.orEmpty()
         }.getOrDefault(emptyList())
         val hasSonyUuid = SonyProtocol.hasSonyServiceUuid(uuidStrings)
-        return SonyDeviceCatalog.identify(
+        val identified = SonyDeviceCatalog.identify(
             rawName = device.name,
             hasSonyUuid = hasSonyUuid,
         )
+        if (identified != null) return identified
+        // Fallback nếu ROM Android tạm trả null name/uuids cho đúng địa chỉ tai nghe Sony đã nhận diện trước đó
+        val cachedAddr = loadLastSonyAddress()
+        if (cachedAddr != null && cachedAddr == device.address) {
+            return SonyDeviceCatalog.identify(
+                rawName = device.name ?: "Sony Headphones",
+                hasSonyUuid = true,
+            )
+        }
+        return null
     }
 
     private fun isDeviceAclConnected(device: BluetoothDevice): Boolean {
@@ -454,7 +514,7 @@ class BudsMonitorService : Service() {
                 if (attempt > 0 && !isDeviceAclConnected(device)) {
                     break
                 }
-                delay(if (attempt == 0) 650L else 1400L)
+                delay(if (attempt == 0) 650L else 1100L + attempt * 300L)
                 if (!isActive || shouldStopForYield(device.address, mySession)) return@launch
 
                 var openedSession = false
@@ -467,6 +527,7 @@ class BudsMonitorService : Service() {
                     }
                     try {
                         activeSocket = socket
+                        lastSocketOpenedAtMs = System.currentTimeMillis()
                         connectingDeviceAddress = null
                         BudsStateRepository.setConnected(initialInfo, device.address)
                         runSession(socket, device.name, initialInfo, mySession, settings.yieldToSoundConnect)

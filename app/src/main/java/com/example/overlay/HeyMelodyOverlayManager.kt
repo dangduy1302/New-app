@@ -126,15 +126,15 @@ class HeyMelodyOverlayManager(private val context: Context) {
             null
         }
 
-        // Đặt viên thuốc đen ngay dưới thanh trạng thái / giọt nước camera để không bao giờ đè lên icon hệ thống
+        // Đặt viên thuốc đen thoáng rõ ngay dưới thanh trạng thái / giọt nước camera OriginOS
         val safeTopEdge = maxOf(
             statusBarInsetTop,
             cutoutRect?.bottom ?: 0,
-            (28 * d).toInt(),
+            (34 * d).toInt(),
         )
-        val islandTopY = safeTopEdge + (6 * d).toInt()
+        val islandTopY = safeTopEdge + (12 * d).toInt()
         val dropDistancePx = (islandTopY - (cutoutRect?.top ?: (6 * d).toInt()))
-            .coerceIn((26 * d).toInt(), (44 * d).toInt())
+            .coerceIn((28 * d).toInt(), (48 * d).toInt())
 
         val cardWidth = if (isIsland) {
             WindowManager.LayoutParams.WRAP_CONTENT
