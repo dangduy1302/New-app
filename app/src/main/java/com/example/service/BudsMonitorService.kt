@@ -52,6 +52,9 @@ class BudsMonitorService : Service() {
 
         private const val CHANNEL_ID = "sony_buds_monitor"
         private const val NOTIFICATION_ID = 1001
+        // Khoảng thời gian chờ ngắn để tai nghe Sony kết thúc đợt gửi gói tin trước khi đóng RFCOMM sạch sẽ
+        private const val YIELD_DRAIN_COMPLETE_MS = 180L
+        private const val YIELD_DRAIN_PARTIAL_MS = 480L
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -62,15 +65,22 @@ class BudsMonitorService : Service() {
     private var activeSocket: BluetoothSocket? = null
 
     @Volatile
+    private var connectingSocket: BluetoothSocket? = null
+
+    @Volatile
     private var sessionCounter = 0
 
     private val writeLock = Any()
 
     private var connectionJob: Job? = null
     private var pollingJob: Job? = null
+    private var batteryRequestJob: Job? = null
     private var watchdogJob: Job? = null
     private var yieldReleaseJob: Job? = null
+    @Volatile
     private var latestSettings = PopupSettings()
+    @Volatile
+    private var settingsLoaded = false
     private var currentBattery = BatteryState()
     private var activeDeviceInfo: SonyDeviceInfo? = null
     @Volatile
@@ -81,6 +91,8 @@ class BudsMonitorService : Service() {
     private var releasedForAddress: String? = null
     @Volatile
     private var yieldReleaseScheduled = false
+    @Volatile
+    private var isReleasingSocket = false
     private var popupShownInCurrentSession = false
 
     private val bluetoothReceiver = object : BroadcastReceiver() {
@@ -105,10 +117,10 @@ class BudsMonitorService : Service() {
                     val currentAddress = activeDeviceAddress ?: releasedForAddress ?: BudsStateRepository.state.value.connectedDeviceAddress
                     val isActive = currentAddress != null && currentAddress == device.address
                     if (isActive || identifySonyHeadphone(device) != null) {
-                        // Tránh ngắt nhầm khi profile còn sống hoặc thiết bị vẫn đang kết nối ACL
                         if (!isDeviceAclConnected(device)) {
                             sessionCounter++
                             releasedForAddress = null
+                            isReleasingSocket = false
                             closeConnection("Tai nghe Sony đã ngắt kết nối")
                         }
                     }
@@ -118,6 +130,7 @@ class BudsMonitorService : Service() {
                     if (state == BluetoothAdapter.STATE_OFF || state == BluetoothAdapter.STATE_TURNING_OFF) {
                         sessionCounter++
                         releasedForAddress = null
+                        isReleasingSocket = false
                         closeConnection("Bluetooth đã tắt")
                     } else if (state == BluetoothAdapter.STATE_ON) {
                         checkAlreadyConnectedDevice()
@@ -128,26 +141,37 @@ class BudsMonitorService : Service() {
     }
 
     private fun handleDeviceConnectedEvent(device: BluetoothDevice, info: SonyDeviceInfo) {
-        val addr = device.address
-        // Nếu đã đọc xong & chủ động nhường kênh cho Sony Sound Connect thì không mở lại RFCOMM trên event trùng
-        if (latestSettings.yieldToSoundConnect && releasedForAddress == addr) {
-            return
-        }
-        // Bỏ qua sự kiện trùng (ACL + A2DP + HFP cùng nổ) nếu đang kết nối hoặc đã kết nối đúng thiết bị này
-        if (activeDeviceAddress == addr && activeSocket?.isConnected == true) {
-            if (!popupShownInCurrentSession) {
-                activeSocket?.let { sock ->
-                    serviceScope.launch { requestBatteryOnce(sock) }
-                }
+        serviceScope.launch {
+            val settings = ensureSettingsLoaded()
+            val addr = device.address
+            // Đã đọc xong và chủ động nhường kênh cho Sony Sound Connect -> tuyệt đối không chiếm lại RFCOMM
+            if (settings.yieldToSoundConnect && releasedForAddress == addr) {
+                return@launch
             }
-            return
+            if (activeDeviceAddress == addr && activeSocket?.isConnected == true) {
+                if (!popupShownInCurrentSession) {
+                    activeSocket?.let { sock ->
+                        requestBatteryOnce(sock)
+                    }
+                }
+                return@launch
+            }
+            if (connectingDeviceAddress == addr && connectionJob?.isActive == true) {
+                return@launch
+            }
+            releasedForAddress = null
+            isReleasingSocket = false
+            popupShownInCurrentSession = false
+            connectToDevice(device, info, retries = 8)
         }
-        if (connectingDeviceAddress == addr && connectionJob?.isActive == true) {
-            return
+    }
+
+    private suspend fun ensureSettingsLoaded(): PopupSettings {
+        if (settingsLoaded) return latestSettings
+        return settingsRepository.settings.first().also {
+            latestSettings = it
+            settingsLoaded = true
         }
-        releasedForAddress = null
-        popupShownInCurrentSession = false
-        connectToDevice(device, info, retries = 8)
     }
 
     override fun onCreate() {
@@ -164,7 +188,10 @@ class BudsMonitorService : Service() {
         BudsStateRepository.setServiceRunning(true)
 
         serviceScope.launch {
-            settingsRepository.settings.collect { latestSettings = it }
+            settingsRepository.settings.collect {
+                latestSettings = it
+                settingsLoaded = true
+            }
         }
 
         registerReceiver(
@@ -178,7 +205,10 @@ class BudsMonitorService : Service() {
             }
         )
 
-        checkAlreadyConnectedDevice()
+        serviceScope.launch {
+            ensureSettingsLoaded()
+            checkAlreadyConnectedDevice()
+        }
         startConnectionWatchdog()
     }
 
@@ -187,8 +217,10 @@ class BudsMonitorService : Service() {
         watchdogJob = serviceScope.launch {
             while (isActive) {
                 delay(10_000L)
-                // Không chiếm lại RFCOMM nếu người dùng đang bật chế độ nhường kênh cho Sony Sound Connect
-                if (latestSettings.yieldToSoundConnect && releasedForAddress != null) continue
+                val settings = ensureSettingsLoaded()
+                // Không bao giờ tự kết nối lại nếu đang nhường kênh cho Sony Sound Connect
+                if (settings.yieldToSoundConnect && releasedForAddress != null) continue
+                if (isReleasingSocket) continue
                 val alreadyConnected = activeSocket?.isConnected == true
                 val isConnecting = connectionJob?.isActive == true
                 if (!alreadyConnected && !isConnecting) {
@@ -202,7 +234,7 @@ class BudsMonitorService : Service() {
         when (intent?.action) {
             ACTION_SHOW_PREVIEW -> {
                 serviceScope.launch {
-                    val settings = settingsRepository.settings.first()
+                    val settings = ensureSettingsLoaded()
                     val preset = SonyDeviceCatalog.previewPresets.firstOrNull {
                         it.modelCode.equals(settings.previewModelCode, ignoreCase = true)
                     } ?: SonyDeviceCatalog.previewPresets.first()
@@ -232,29 +264,32 @@ class BudsMonitorService : Service() {
                 }
             }
             ACTION_REFRESH_BATTERY -> {
-                releasedForAddress = null
-                val socket = activeSocket
-                if (socket != null && socket.isConnected) {
-                    serviceScope.launch {
+                serviceScope.launch {
+                    releasedForAddress = null
+                    isReleasingSocket = false
+                    val socket = activeSocket
+                    if (socket != null && socket.isConnected) {
                         requestBatteryOnce(socket)
+                    } else {
+                        checkAlreadyConnectedDevice(forceEvenIfReleased = true)
                     }
-                } else {
-                    checkAlreadyConnectedDevice()
                 }
             }
             ACTION_YIELD_MODE_CHANGED -> {
                 serviceScope.launch {
                     val settings = settingsRepository.settings.first()
                     latestSettings = settings
+                    settingsLoaded = true
                     if (settings.yieldToSoundConnect) {
-                        val addr = activeDeviceAddress ?: connectingDeviceAddress
+                        val addr = activeDeviceAddress ?: connectingDeviceAddress ?: BudsStateRepository.state.value.connectedDeviceAddress
                         releaseSocketForSoundConnect(addr)
                     } else {
                         yieldReleaseJob?.cancel()
                         yieldReleaseScheduled = false
+                        isReleasingSocket = false
                         releasedForAddress = null
                         if (activeSocket?.isConnected != true) {
-                            checkAlreadyConnectedDevice()
+                            checkAlreadyConnectedDevice(forceEvenIfReleased = true)
                         } else {
                             activeSocket?.let { requestBatteryOnce(it) }
                         }
@@ -268,18 +303,19 @@ class BudsMonitorService : Service() {
         return START_STICKY
     }
 
-    private fun checkAlreadyConnectedDevice() {
+    private fun checkAlreadyConnectedDevice(forceEvenIfReleased: Boolean = false) {
         serviceScope.launch {
-            val settings = settingsRepository.settings.first()
-            latestSettings = settings
+            val settings = ensureSettingsLoaded()
             val btManager = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
             val adapter = btManager?.adapter ?: return@launch
             if (!adapter.isEnabled) return@launch
 
-            val match = findConnectedSonyDevice(btManager, adapter)
-            if (match != null) {
-                connectToDevice(match.first, match.second, retries = 3)
+            val match = findConnectedSonyDevice(btManager, adapter) ?: return@launch
+            if (!forceEvenIfReleased && settings.yieldToSoundConnect && releasedForAddress == match.first.address) {
+                return@launch
             }
+            if (isReleasingSocket) return@launch
+            connectToDevice(match.first, match.second, retries = 3)
         }
     }
 
@@ -323,12 +359,22 @@ class BudsMonitorService : Service() {
         }.getOrDefault(false)
     }
 
+    private fun shouldStopForYield(deviceAddress: String, mySession: Int): Boolean {
+        return mySession != sessionCounter ||
+            isReleasingSocket ||
+            (latestSettings.yieldToSoundConnect && releasedForAddress == deviceAddress)
+    }
+
     private fun connectToDevice(device: BluetoothDevice, initialInfo: SonyDeviceInfo, retries: Int) {
         val mySession = ++sessionCounter
         connectionJob?.cancel()
         pollingJob?.cancel()
+        batteryRequestJob?.cancel()
         yieldReleaseJob?.cancel()
         yieldReleaseScheduled = false
+        isReleasingSocket = false
+        closeSocketQuietly(connectingSocket)
+        connectingSocket = null
         closeSocketQuietly(activeSocket)
         activeSocket = null
         currentBattery = BatteryState()
@@ -337,27 +383,27 @@ class BudsMonitorService : Service() {
         connectingDeviceAddress = device.address
 
         connectionJob = serviceScope.launch {
+            val settings = ensureSettingsLoaded()
+            if (shouldStopForYield(device.address, mySession)) return@launch
+
             BudsStateRepository.setConnecting(initialInfo, device.address)
             updateNotification("Đang kết nối ${initialInfo.displayName}…")
 
             val adapter = (getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
 
             for (attempt in 0 until retries) {
-                if (mySession != sessionCounter || !isActive) return@launch
-                if (latestSettings.yieldToSoundConnect && releasedForAddress == device.address) return@launch
+                if (!isActive || shouldStopForYield(device.address, mySession)) return@launch
                 if (attempt > 0 && !isDeviceAclConnected(device)) {
                     break
                 }
-                delay(if (attempt == 0) 900L else 1800L)
+                delay(if (attempt == 0) 750L else 1600L)
+                if (!isActive || shouldStopForYield(device.address, mySession)) return@launch
 
                 var openedSession = false
                 for (uuid in SonyProtocol.ALL_SONY_UUIDS) {
-                    if (mySession != sessionCounter || !isActive) return@launch
-                    if (latestSettings.yieldToSoundConnect && releasedForAddress == device.address) return@launch
-                    val socket = openRfcommSocket(adapter, device, uuid) ?: continue
-                    if (mySession != sessionCounter || !isActive ||
-                        (latestSettings.yieldToSoundConnect && releasedForAddress == device.address)
-                    ) {
+                    if (!isActive || shouldStopForYield(device.address, mySession)) return@launch
+                    val socket = openRfcommSocket(adapter, device, uuid, mySession) ?: continue
+                    if (!isActive || shouldStopForYield(device.address, mySession)) {
                         closeSocketQuietly(socket)
                         return@launch
                     }
@@ -365,32 +411,28 @@ class BudsMonitorService : Service() {
                         activeSocket = socket
                         connectingDeviceAddress = null
                         BudsStateRepository.setConnected(initialInfo, device.address)
-                        runSession(socket, device.name, initialInfo, mySession)
+                        runSession(socket, device.name, initialInfo, mySession, settings.yieldToSoundConnect)
                         openedSession = true
                         break
                     } catch (_: IOException) {
                         closeSocketQuietly(socket)
                         if (activeSocket === socket) activeSocket = null
-                        if (mySession != sessionCounter ||
-                            (latestSettings.yieldToSoundConnect && releasedForAddress == device.address)
-                        ) {
+                        if (shouldStopForYield(device.address, mySession)) {
                             return@launch
                         }
                     } catch (_: SecurityException) {
+                        closeSocketQuietly(socket)
+                        if (activeSocket === socket) activeSocket = null
                         connectingDeviceAddress = null
                         BudsStateRepository.setError("Thiếu quyền Bluetooth để kết nối RFCOMM.")
                         return@launch
                     }
                 }
 
-                // Nếu đã nhả kênh cho Sound Connect thì dừng tuyệt đối, không retry nữa
-                if (mySession != sessionCounter ||
-                    (latestSettings.yieldToSoundConnect && releasedForAddress == device.address)
-                ) {
+                if (shouldStopForYield(device.address, mySession)) {
                     return@launch
                 }
 
-                // Nếu phiên kết thúc sớm mà chưa nhận được gói pin nào và tai nghe vẫn kết nối -> thử lại
                 if (openedSession) {
                     if (currentBattery.hasAnyData || mySession != sessionCounter || !isDeviceAclConnected(device)) {
                         return@launch
@@ -416,17 +458,50 @@ class BudsMonitorService : Service() {
         adapter: BluetoothAdapter?,
         device: BluetoothDevice,
         uuid: java.util.UUID,
+        mySession: Int,
     ): BluetoothSocket? {
+        if (shouldStopForYield(device.address, mySession)) return null
         runCatching { adapter?.cancelDiscovery() }
-        // Ưu tiên secure RFCOMM, nếu lỗi thử insecure RFCOMM (ổn định hơn trên một số bản ROM Android)
-        val secure = runCatching {
-            device.createRfcommSocketToServiceRecord(uuid).also { it.connect() }
-        }.getOrNull()
+
+        // Ưu tiên secure RFCOMM, lưu connectingSocket để có thể ngắt ngay lập tức nếu bật Nhường kênh
+        val secure = tryConnectSocket(device, uuid, secure = true, mySession = mySession)
         if (secure != null) return secure
 
-        return runCatching {
-            device.createInsecureRfcommSocketToServiceRecord(uuid).also { it.connect() }
-        }.getOrNull()
+        if (shouldStopForYield(device.address, mySession)) return null
+        return tryConnectSocket(device, uuid, secure = false, mySession = mySession)
+    }
+
+    private fun tryConnectSocket(
+        device: BluetoothDevice,
+        uuid: java.util.UUID,
+        secure: Boolean,
+        mySession: Int,
+    ): BluetoothSocket? {
+        val candidate = runCatching {
+            if (secure) {
+                device.createRfcommSocketToServiceRecord(uuid)
+            } else {
+                device.createInsecureRfcommSocketToServiceRecord(uuid)
+            }
+        }.getOrNull() ?: return null
+
+        connectingSocket = candidate
+        return try {
+            candidate.connect()
+            if (shouldStopForYield(device.address, mySession)) {
+                closeSocketQuietly(candidate)
+                null
+            } else {
+                candidate
+            }
+        } catch (_: Exception) {
+            closeSocketQuietly(candidate)
+            null
+        } finally {
+            if (connectingSocket === candidate) {
+                connectingSocket = null
+            }
+        }
     }
 
     private suspend fun runSession(
@@ -434,6 +509,7 @@ class BudsMonitorService : Service() {
         rawBtName: String?,
         initialInfo: SonyDeviceInfo,
         mySession: Int,
+        yieldEnabledAtStart: Boolean,
     ) {
         val out = socket.outputStream
         val inp = socket.inputStream
@@ -445,32 +521,46 @@ class BudsMonitorService : Service() {
         var pollSeq = 1
         pollingJob?.cancel()
         yieldReleaseJob?.cancel()
-        if (!latestSettings.yieldToSoundConnect) {
+
+        // Chỉ chạy vòng poll định kỳ khi không bật Nhường kênh
+        if (!yieldEnabledAtStart && !latestSettings.yieldToSoundConnect) {
             pollingJob = serviceScope.launch {
                 while (mySession == sessionCounter && isActive && socket.isConnected) {
-                    if (latestSettings.yieldToSoundConnect) break
+                    if (latestSettings.yieldToSoundConnect || isReleasingSocket) break
                     delay(if (overlayManager.isShowing) 3_000L else 6_000L)
+                    if (latestSettings.yieldToSoundConnect || isReleasingSocket) break
                     requestBatteryOnce(socket, pollSeq++)
                 }
             }
         }
 
-        while (mySession == sessionCounter && serviceScope.isActive) {
+        while (mySession == sessionCounter && !isReleasingSocket && serviceScope.isActive) {
             val frame = SonyProtocol.readFrame(inp) ?: break
+            if (mySession != sessionCounter || isReleasingSocket) break
+
             if (frame.type != SonyProtocol.TYPE_ACK && frame.type != -1) {
                 runCatching { writePacket(out, SonyProtocol.ack(frame.seq)) }
             }
             if (!requested) {
                 requested = true
-                // Hỏi tên model thật từ firmware trước (nhận diện đúng kể cả khi người dùng đã đổi tên Bluetooth)
-                runCatching {
-                    writePacket(out, SonyProtocol.deviceInfoModelRequest(1))
-                    delay(120L)
+                // Khi bật Nhường kênh và tên Bluetooth đã xác định rõ dòng Sony -> bỏ qua truy vấn model phụ
+                // để đọc pin nhanh hơn và nhả kênh RFCOMM sớm nhất có thể
+                val needModelLookup = !latestSettings.yieldToSoundConnect ||
+                    initialInfo.modelCode.equals("SONY-GENERIC", ignoreCase = true)
+                batteryRequestJob?.cancel()
+                batteryRequestJob = serviceScope.launch {
+                    if (needModelLookup && !isReleasingSocket && mySession == sessionCounter) {
+                        runCatching {
+                            writePacket(out, SonyProtocol.deviceInfoModelRequest(1))
+                            delay(90L)
+                        }
+                    }
+                    if (!isReleasingSocket && mySession == sessionCounter) {
+                        requestBatteryOnce(socket, pollSeq++)
+                    }
                 }
-                requestBatteryOnce(socket, pollSeq++)
             }
 
-            // Kiểm tra phản hồi tên model từ firmware Sony
             val firmwareModel = SonyProtocol.parseModelName(frame.payload)
             if (firmwareModel != null) {
                 val upgraded = SonyDeviceCatalog.identify(
@@ -514,46 +604,88 @@ class BudsMonitorService : Service() {
                     )
                 }
 
-                // Chế độ nhường kênh cho Sony Sound Connect: chỉ lên lịch nhả 1 lần (~900ms sau gói pin đầu tiên)
-                // để tránh các gói phản hồi liên tiếp kéo dài thời gian giữ kênh Bluetooth
-                if (latestSettings.yieldToSoundConnect && !yieldReleaseScheduled) {
-                    yieldReleaseScheduled = true
-                    yieldReleaseJob?.cancel()
-                    yieldReleaseJob = serviceScope.launch {
-                        delay(900L)
-                        if (mySession == sessionCounter && latestSettings.yieldToSoundConnect) {
-                            releaseSocketForSoundConnect(activeDeviceAddress)
-                        }
+                // Chế độ Nhường kênh cho Sony Sound Connect:
+                // Khi đã đủ dữ liệu pin (L/R + Case hoặc Single), huỷ ngay các lệnh hỏi pin còn lại
+                // rồi chờ khoảng xả ngắn (~180ms) trước khi flush & đóng sạch RFCOMM để Sony firmware
+                // giải phóng trạng thái MDR ngay từ lần mở app đầu tiên.
+                if (latestSettings.yieldToSoundConnect) {
+                    val hasCompleteBattery = if (currentInfo.formFactor == SonyFormFactor.TRUE_WIRELESS) {
+                        val hasBud = updated.left in 0..100 || updated.right in 0..100
+                        val hasCase = updated.case in 0..100
+                        hasBud && hasCase
+                    } else {
+                        updated.primarySingleLevel in 0..100
+                    }
+
+                    if (hasCompleteBattery) {
+                        scheduleYieldRelease(mySession, YIELD_DRAIN_COMPLETE_MS, forceReset = true)
+                    } else if (!yieldReleaseScheduled) {
+                        scheduleYieldRelease(mySession, YIELD_DRAIN_PARTIAL_MS, forceReset = false)
                     }
                 }
             }
         }
 
-        if (mySession == sessionCounter && currentBattery.hasAnyData && releasedForAddress == null) {
+        if (mySession == sessionCounter && currentBattery.hasAnyData && releasedForAddress == null && !isReleasingSocket) {
             closeConnection("Mất kết nối RFCOMM với tai nghe Sony")
+        }
+    }
+
+    private fun scheduleYieldRelease(mySession: Int, delayMs: Long, forceReset: Boolean) {
+        if (!forceReset && yieldReleaseScheduled) return
+        yieldReleaseScheduled = true
+        if (forceReset) {
+            // Đã đủ dữ liệu -> ngừng gửi ngay các lệnh hỏi pin tiếp theo để không làm bận firmware Sony
+            batteryRequestJob?.cancel()
+            batteryRequestJob = null
+        }
+        yieldReleaseJob?.cancel()
+        yieldReleaseJob = serviceScope.launch {
+            delay(delayMs)
+            if (mySession == sessionCounter && latestSettings.yieldToSoundConnect) {
+                releaseSocketForSoundConnect(activeDeviceAddress)
+            }
         }
     }
 
     private fun closeSocketQuietly(socket: BluetoothSocket?) {
         if (socket == null) return
-        runCatching { socket.inputStream?.close() }
-        runCatching { socket.outputStream?.close() }
-        runCatching { socket.close() }
+        synchronized(writeLock) {
+            runCatching { socket.outputStream?.flush() }
+            runCatching { socket.inputStream?.close() }
+            runCatching { socket.outputStream?.close() }
+            runCatching { socket.close() }
+        }
     }
 
     private fun releaseSocketForSoundConnect(address: String?) {
-        // Tăng sessionCounter TRƯỚC khi đóng socket để luồng đọc / vòng retry dừng ngay lập tức,
-        // tuyệt đối không tự mở lại UUID V2/ALT chiếm chỗ của Sony Sound Connect
+        isReleasingSocket = true
         sessionCounter++
         pollingJob?.cancel()
+        pollingJob = null
+        batteryRequestJob?.cancel()
+        batteryRequestJob = null
         yieldReleaseJob?.cancel()
+        yieldReleaseJob = null
         yieldReleaseScheduled = false
         connectionJob?.cancel()
-        releasedForAddress = address
+        connectionJob = null
+
+        val addr = address ?: activeDeviceAddress ?: connectingDeviceAddress
+        releasedForAddress = addr
+
+        val pendingSock = connectingSocket
+        connectingSocket = null
         val sock = activeSocket
         activeSocket = null
         connectingDeviceAddress = null
+
+        // Đóng sạch cả socket đang connect dở lẫn socket đang mở
+        closeSocketQuietly(pendingSock)
         closeSocketQuietly(sock)
+
+        isReleasingSocket = false
+
         val info = activeDeviceInfo
         if (info != null && currentBattery.hasAnyData) {
             updateNotification(formatNotificationBattery(info, currentBattery) + " • Đã nhường kênh")
@@ -561,7 +693,9 @@ class BudsMonitorService : Service() {
     }
 
     private fun writePacket(out: java.io.OutputStream, data: ByteArray) {
+        if (isReleasingSocket) return
         synchronized(writeLock) {
+            if (isReleasingSocket) return
             out.write(data)
             out.flush()
         }
@@ -571,22 +705,28 @@ class BudsMonitorService : Service() {
         runCatching {
             val out = socket.outputStream
             SonyProtocol.batteryRequests(startSeq).forEach { cmd ->
+                if (isReleasingSocket) return@forEach
                 writePacket(out, cmd)
-                delay(100L)
+                delay(70L)
             }
         }
     }
 
     private fun closeConnection(reason: String) {
         pollingJob?.cancel()
+        batteryRequestJob?.cancel()
+        yieldReleaseJob?.cancel()
         connectionJob?.cancel()
-        runCatching { activeSocket?.close() }
+        closeSocketQuietly(connectingSocket)
+        connectingSocket = null
+        closeSocketQuietly(activeSocket)
         activeSocket = null
         activeDeviceAddress = null
         connectingDeviceAddress = null
         currentBattery = BatteryState()
         activeDeviceInfo = null
         popupShownInCurrentSession = false
+        yieldReleaseScheduled = false
         overlayManager.dismiss()
         BudsStateRepository.setDisconnected(reason)
         updateNotification("Đang chờ kết nối tai nghe Sony")

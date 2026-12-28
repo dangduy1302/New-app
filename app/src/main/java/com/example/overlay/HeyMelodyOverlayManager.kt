@@ -25,7 +25,7 @@ import kotlin.math.min
 /**
  * Quản lý hiển thị cửa sổ nổi Popup qua WindowManager:
  * - BOTTOM / CENTER: thẻ kính Liquid Glass (HeyMelodyPopupView).
- * - ISLAND: viên thuốc "Trên đảo" ôm quanh camera đục lỗ (OriginIslandPopupView).
+ * - ISLAND: viên nang đen "Trên đảo" dãn ra/co vào từ chính giọt nước camera (OriginIslandPopupView).
  */
 class HeyMelodyOverlayManager(private val context: Context) {
 
@@ -115,14 +115,37 @@ class HeyMelodyOverlayManager(private val context: Context) {
         val screenWidth = metrics.bounds.width()
         val isIsland = settings.position == PopupPosition.ISLAND
 
-        val cutoutBottomPx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            metrics.windowInsets.displayCutout?.boundingRects?.maxOfOrNull { it.bottom } ?: 0
+        val cutoutRect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            metrics.windowInsets.displayCutout?.boundingRects
+                ?.filter { it.top < screenWidth / 4 && it.height() > 0 }
+                ?.minByOrNull { kotlin.math.abs((it.left + it.right) / 2 - screenWidth / 2) }
+        } else {
+            null
+        }
+
+        val islandPillHeightPx = if (cutoutRect != null) {
+            (cutoutRect.height() + (4 * d).toInt()).coerceIn((28 * d).toInt(), (38 * d).toInt())
+        } else {
+            (32 * d).toInt()
+        }
+        val islandGapPx = if (cutoutRect != null) {
+            (cutoutRect.width() + (10 * d).toInt()).coerceIn(islandPillHeightPx, (58 * d).toInt())
+        } else {
+            islandPillHeightPx
+        }
+        val islandTopY = if (cutoutRect != null) {
+            (cutoutRect.top - (islandPillHeightPx - cutoutRect.height()) / 2).coerceAtLeast((2 * d).toInt())
+        } else {
+            (8 * d).toInt()
+        }
+        val islandOffsetX = if (cutoutRect != null) {
+            ((cutoutRect.left + cutoutRect.right) / 2) - (screenWidth / 2)
         } else {
             0
         }
 
         val cardWidth = if (isIsland) {
-            min(screenWidth - (20 * d).toInt(), (368 * d).toInt())
+            WindowManager.LayoutParams.WRAP_CONTENT
         } else {
             min(screenWidth - (28 * d).toInt(), (420 * d).toInt())
         }
@@ -145,8 +168,8 @@ class HeyMelodyOverlayManager(private val context: Context) {
                 context = context,
                 deviceInfo = deviceInfo,
                 isPreview = isPreview,
-                settings = settings,
-                cutoutBottomPx = cutoutBottomPx,
+                pillHeightPx = islandPillHeightPx,
+                cutoutGapPx = islandGapPx,
                 onDismissClick = { dismiss() },
                 onOpenAppClick = openAppAction,
                 onInteraction = interactionAction,
@@ -191,7 +214,8 @@ class HeyMelodyOverlayManager(private val context: Context) {
                 PopupPosition.ISLAND -> {
                     fitInsetsTypes = 0
                     gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                    y = (6 * d).toInt()
+                    x = islandOffsetX
+                    y = islandTopY
                 }
                 PopupPosition.CENTER -> {
                     fitInsetsTypes = WindowInsets.Type.navigationBars()
@@ -214,38 +238,25 @@ class HeyMelodyOverlayManager(private val context: Context) {
 
             when (popupView) {
                 is HeyMelodyPopupView -> popupView.updateDeviceAndBattery(deviceInfo, battery)
-                is OriginIslandPopupView -> popupView.updateDeviceAndBattery(deviceInfo, battery)
+                is OriginIslandPopupView -> {
+                    popupView.updateDeviceAndBattery(deviceInfo, battery)
+                    popupView.animateExpandIn(animate = animateIn)
+                }
             }
 
-            if (animateIn) {
-                if (isIsland) {
-                    popupView.pivotY = 0f
-                    popupView.translationY = -14f * d
-                    popupView.scaleX = 0.44f
-                    popupView.scaleY = 0.56f
-                    popupView.alpha = 0f
-                    popupView.animate()
-                        .translationY(0f)
-                        .scaleX(1f)
-                        .scaleY(1f)
-                        .alpha(1f)
-                        .setDuration(380L)
-                        .setInterpolator(OvershootInterpolator(0.95f))
-                        .start()
-                } else {
-                    popupView.translationY = 160f * d
-                    popupView.scaleX = 0.90f
-                    popupView.scaleY = 0.90f
-                    popupView.alpha = 0f
-                    popupView.animate()
-                        .translationY(0f)
-                        .scaleX(1f)
-                        .scaleY(1f)
-                        .alpha(1f)
-                        .setDuration(380L)
-                        .setInterpolator(OvershootInterpolator(0.85f))
-                        .start()
-                }
+            if (animateIn && popupView !is OriginIslandPopupView) {
+                popupView.translationY = 160f * d
+                popupView.scaleX = 0.90f
+                popupView.scaleY = 0.90f
+                popupView.alpha = 0f
+                popupView.animate()
+                    .translationY(0f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .alpha(1f)
+                    .setDuration(380L)
+                    .setInterpolator(OvershootInterpolator(0.85f))
+                    .start()
             }
 
             scheduleAutoDismiss(settings.autoDismissSeconds)
@@ -258,26 +269,11 @@ class HeyMelodyOverlayManager(private val context: Context) {
             val view = activeView ?: return@post
             if (isDismissing) return@post
             isDismissing = true
-            val wasIsland = activePosition == PopupPosition.ISLAND
             val d = context.resources.displayMetrics.density
             view.animate().cancel()
-            val anim = if (wasIsland) {
-                view.animate()
-                    .translationY(-18f * d)
-                    .scaleX(0.42f)
-                    .scaleY(0.50f)
-                    .alpha(0f)
-                    .setDuration(220L)
-            } else {
-                view.animate()
-                    .translationY(140f * d)
-                    .scaleX(0.92f)
-                    .scaleY(0.92f)
-                    .alpha(0f)
-                    .setDuration(210L)
-            }
-            anim.setInterpolator(DecelerateInterpolator(1.6f))
-                .withEndAction {
+
+            if (view is OriginIslandPopupView) {
+                view.animateCollapseOut {
                     safeRemove(view)
                     if (activeView === view) {
                         activeView = null
@@ -285,7 +281,24 @@ class HeyMelodyOverlayManager(private val context: Context) {
                     }
                     isDismissing = false
                 }
-                .start()
+            } else {
+                view.animate()
+                    .translationY(140f * d)
+                    .scaleX(0.92f)
+                    .scaleY(0.92f)
+                    .alpha(0f)
+                    .setDuration(210L)
+                    .setInterpolator(DecelerateInterpolator(1.6f))
+                    .withEndAction {
+                        safeRemove(view)
+                        if (activeView === view) {
+                            activeView = null
+                            activePosition = null
+                        }
+                        isDismissing = false
+                    }
+                    .start()
+            }
 
             mainHandler.postDelayed({
                 if (activeView === view) {
@@ -294,7 +307,7 @@ class HeyMelodyOverlayManager(private val context: Context) {
                     activePosition = null
                     isDismissing = false
                 }
-            }, 340L)
+            }, 380L)
         }
     }
 

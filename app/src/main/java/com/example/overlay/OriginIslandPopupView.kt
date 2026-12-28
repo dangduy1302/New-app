@@ -5,18 +5,16 @@ import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
-import android.content.res.Configuration
 import android.graphics.Canvas
-import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
-import android.graphics.Shader
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -27,290 +25,435 @@ import com.example.R
 import com.example.bluetooth.BatteryState
 import com.example.bluetooth.SonyDeviceInfo
 import com.example.bluetooth.SonyFormFactor
-import com.example.data.PopupSettings
-import com.example.data.PopupThemeMode
 import kotlin.math.abs
 
 /**
- * Giao diện Popup dạng viên thuốc "Trên đảo" (mô phỏng Origin Island trên OriginOS 7):
- * - Nằm gọn ở cạnh trên quanh vùng camera đục lỗ, bung mượt dạng capsule.
- * - Giữ nguyên đồng bộ màu Trắng / Đen / Hệ thống, lọc 1 tai / 2 tai, <20% đỏ,
- *   tia sét xanh chỉ hiện khi sạc, vòng tròn đỏ L/R và chữ Case in đậm cùng màu chữ.
+ * Popup "Trên đảo" mô phỏng Dynamic Island / Origin Island:
+ * - Không chấm xanh, không tên model, không pin Case.
+ * - Nền đen tuyền khớp chiều cao camera đục lỗ; bắt đầu từ chính giọt nước camera rồi dãn mượt
+ *   sang trái/phải (hoặc chỉ 1 bên L/R khi kết nối 1 tai).
+ * - Giữ nguyên hiệu ứng lơ lửng của 2 tai nghe thu nhỏ, báo đỏ < 20%, tia sét xanh khi sạc.
  */
 @SuppressLint("ViewConstructor")
 class OriginIslandPopupView(
     context: Context,
     private var deviceInfo: SonyDeviceInfo,
     private val isPreview: Boolean,
-    private val settings: PopupSettings,
-    cutoutBottomPx: Int,
+    val pillHeightPx: Int,
+    private val cutoutGapPx: Int,
     private val onDismissClick: () -> Unit,
     private val onOpenAppClick: () -> Unit,
     private val onInteraction: () -> Unit,
-) : LinearLayout(context) {
+) : FrameLayout(context) {
 
     private val d = resources.displayMetrics.density
-    val isDark: Boolean = when (settings.themeMode) {
-        PopupThemeMode.DARK_OBSIDIAN -> true
-        PopupThemeMode.LIGHT_CERAMIC -> false
-        PopupThemeMode.FOLLOW_SYSTEM ->
-            (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-    }
+    private val effectiveGapPx: Int = cutoutGapPx.coerceAtLeast(pillHeightPx)
+    private val cornerRadiusPx: Float = pillHeightPx / 2f
 
-    private val cornerRadiusPx = 30f * d
-    private val cardRect = RectF()
-    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val pillRect = RectF()
+    private val pillPath = Path()
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFF000000.toInt()
+        style = Paint.Style.FILL
+    }
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x26FFFFFF
         style = Paint.Style.STROKE
-        strokeWidth = 1f * d
+        strokeWidth = 0.75f * d
     }
 
-    private val titleView: TextView
-    private val bodyContainer: LinearLayout
     private val sansFont: Typeface? = runCatching {
         ResourcesCompat.getFont(context, R.font.plus_jakarta_sans)
     }.getOrNull()
 
-    private var leftUnit: IslandUnitView? = null
-    private var caseUnit: IslandUnitView? = null
-    private var rightUnit: IslandUnitView? = null
-    private var singleUnit: IslandUnitView? = null
-    private var currentSignature: String = ""
+    private val budImgSizePx: Int = (pillHeightPx - (5 * d).toInt()).coerceIn((20 * d).toInt(), (28 * d).toInt())
+
+    private val leftWing: LinearLayout
+    private val rightWing: LinearLayout
+    private val leftImage: ImageView
+    private val rightImage: ImageView
+    private val leftPercent: TextView
+    private val rightPercent: TextView
+    private val leftBolt: ImageView
+    private val rightBolt: ImageView
+
+    private var leftExpand = 0f
+    private var rightExpand = 0f
+    private var targetLeftExpand = 0f
+    private var targetRightExpand = 0f
+    private var expandAnimator: ValueAnimator? = null
+    private var isCollapsing = false
+
+    private var leftFloatAnim: AnimatorSet? = null
+    private var rightFloatAnim: AnimatorSet? = null
+    private var currentFormFactor: SonyFormFactor? = null
+
     private var dragStartY = 0f
+    private var dragStartX = 0f
+    private var touchInsidePill = false
+    private var hasAppeared = false
 
     init {
-        orientation = VERTICAL
         setWillNotDraw(false)
         clipChildren = false
         clipToPadding = false
-        elevation = 24f * d
+        elevation = 20f * d
 
-        // Đẩy nội dung xuống nhẹ ngay dưới vùng camera đục lỗ để viên thuốc ôm gọn quanh camera
-        val topPadPx = if (cutoutBottomPx > 0) {
-            (cutoutBottomPx - (6 * d).toInt()).coerceIn((16 * d).toInt(), (36 * d).toInt())
-        } else {
-            (12 * d).toInt()
+        leftImage = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = context.getString(R.string.label_left_bud)
         }
-        setPadding((16 * d).toInt(), topPadPx, (16 * d).toInt(), (13 * d).toInt())
+        leftPercent = createPercentText()
+        leftBolt = createBoltIcon()
 
-        // Thanh tiêu đề nhỏ kiểu Origin Island: chấm xanh + tên model Sony
-        val headerRow = LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-        val statusDot = View(context).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(0xFF30D158.toInt())
-            }
-        }
-        titleView = TextView(context).apply {
-            text = deviceInfo.displayName
-            textSize = 13f
-            typeface = Typeface.create(sansFont ?: Typeface.DEFAULT_BOLD, Typeface.BOLD)
-            setTextColor(if (isDark) 0xFFFFFFFF.toInt() else 0xFF09090B.toInt())
-            gravity = Gravity.CENTER
-            includeFontPadding = false
-            maxLines = 1
-        }
-        headerRow.addView(
-            statusDot,
-            LayoutParams((7 * d).toInt(), (7 * d).toInt()).apply {
-                rightMargin = (6 * d).toInt()
-            },
-        )
-        headerRow.addView(titleView, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-        addView(
-            headerRow,
-            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = (10 * d).toInt()
-            },
-        )
-
-        bodyContainer = LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER
-            clipChildren = false
-            clipToPadding = false
-        }
-        addView(bodyContainer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-
-        setOnClickListener {
-            if (!isPreview) {
-                onInteraction()
-                onOpenAppClick()
-            }
-        }
-
-        rebuildLayoutFor(deviceInfo.formFactor, BatteryState())
-    }
-
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        super.onSizeChanged(w, h, oldw, oldh)
-        if (w <= 0 || h <= 0) return
-
-        fillPaint.shader = if (isDark) {
-            LinearGradient(
-                0f, 0f, 0f, h.toFloat(),
-                intArrayOf(0xFA0C0C0F.toInt(), 0xFC060608.toInt()),
-                null,
-                Shader.TileMode.CLAMP,
+        leftWing = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((9 * d).toInt(), 0, (4 * d).toInt(), 0)
+            alpha = 0f
+            addView(leftImage, LinearLayout.LayoutParams(budImgSizePx, budImgSizePx))
+            addView(
+                leftPercent,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { leftMargin = (4 * d).toInt() },
             )
-        } else {
-            LinearGradient(
-                0f, 0f, 0f, h.toFloat(),
-                intArrayOf(0xFCFFFFFF.toInt(), 0xF8F3F4F8.toInt()),
-                null,
-                Shader.TileMode.CLAMP,
+            addView(
+                leftBolt,
+                LinearLayout.LayoutParams((11 * d).toInt(), (12 * d).toInt()).apply {
+                    leftMargin = (1 * d).toInt()
+                },
             )
         }
 
-        borderPaint.shader = LinearGradient(
-            0f, 0f, 0f, h.toFloat(),
-            if (isDark) intArrayOf(0x38FFFFFF, 0x16FFFFFF) else intArrayOf(0xFFFFFFFF.toInt(), 0x1A000000),
-            null,
-            Shader.TileMode.CLAMP,
-        )
+        rightBolt = createBoltIcon()
+        rightPercent = createPercentText()
+        rightImage = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = context.getString(R.string.label_right_bud)
+        }
+
+        rightWing = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((4 * d).toInt(), 0, (9 * d).toInt(), 0)
+            alpha = 0f
+            addView(
+                rightPercent,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+            addView(
+                rightBolt,
+                LinearLayout.LayoutParams((11 * d).toInt(), (12 * d).toInt()).apply {
+                    leftMargin = (1 * d).toInt()
+                },
+            )
+            addView(
+                rightImage,
+                LinearLayout.LayoutParams(budImgSizePx, budImgSizePx).apply {
+                    leftMargin = (4 * d).toInt()
+                },
+            )
+        }
+
+        addView(leftWing, LayoutParams(LayoutParams.WRAP_CONTENT, pillHeightPx))
+        addView(rightWing, LayoutParams(LayoutParams.WRAP_CONTENT, pillHeightPx))
+
+        configureForFormFactor(deviceInfo.formFactor)
     }
 
-    override fun onDraw(canvas: Canvas) {
-        val inset = borderPaint.strokeWidth / 2f
-        cardRect.set(inset, inset, width - inset, height - inset)
-        canvas.drawRoundRect(cardRect, cornerRadiusPx, cornerRadiusPx, fillPaint)
-        canvas.drawRoundRect(cardRect, cornerRadiusPx, cornerRadiusPx, borderPaint)
-        super.onDraw(canvas)
+    private fun createPercentText(): TextView = TextView(context).apply {
+        text = "--"
+        textSize = 11.5f
+        typeface = Typeface.create(sansFont ?: Typeface.DEFAULT_BOLD, Typeface.BOLD)
+        fontFeatureSettings = "tnum"
+        setTextColor(0xFFFFFFFF.toInt())
+        includeFontPadding = false
+        maxLines = 1
+    }
+
+    private fun createBoltIcon(): ImageView = ImageView(context).apply {
+        setImageResource(R.drawable.ic_bolt_charge)
+        setColorFilter(0xFF28CD41.toInt())
+        scaleType = ImageView.ScaleType.FIT_CENTER
+        visibility = View.GONE
+        contentDescription = context.getString(R.string.label_charging)
+    }
+
+    private fun configureForFormFactor(formFactor: SonyFormFactor) {
+        if (currentFormFactor == formFactor) return
+        currentFormFactor = formFactor
+        stopFloatAnimations()
+
+        if (formFactor == SonyFormFactor.TRUE_WIRELESS) {
+            leftImage.visibility = View.VISIBLE
+            leftImage.setImageResource(R.drawable.img_xm4_left_bud)
+            leftPercent.visibility = View.VISIBLE
+            rightImage.visibility = View.VISIBLE
+            rightImage.setImageResource(R.drawable.img_xm4_right_bud)
+            rightPercent.visibility = View.VISIBLE
+            leftFloatAnim = startFloat(leftImage, 0L)
+            rightFloatAnim = startFloat(rightImage, 160L)
+        } else {
+            // Chụp tai / vòng cổ: icon bên trái camera, % pin bên phải camera
+            leftImage.visibility = View.VISIBLE
+            leftImage.setImageResource(R.drawable.img_sony_over_ear)
+            leftPercent.visibility = View.GONE
+            leftBolt.visibility = View.GONE
+            rightImage.visibility = View.GONE
+            rightPercent.visibility = View.VISIBLE
+            leftFloatAnim = startFloat(leftImage, 0L)
+        }
+        requestLayout()
+    }
+
+    private fun startFloat(target: View, delayMs: Long): AnimatorSet {
+        val floatY = ObjectAnimator.ofFloat(target, View.TRANSLATION_Y, 0f, -1.4f * d, 0f).apply {
+            duration = 2300L
+            startDelay = delayMs
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = AccelerateDecelerateInterpolator()
+        }
+        val scaleX = ObjectAnimator.ofFloat(target, View.SCALE_X, 1f, 1.05f, 1f).apply {
+            duration = 2300L
+            startDelay = delayMs
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = AccelerateDecelerateInterpolator()
+        }
+        val scaleY = ObjectAnimator.ofFloat(target, View.SCALE_Y, 1f, 1.05f, 1f).apply {
+            duration = 2300L
+            startDelay = delayMs
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = AccelerateDecelerateInterpolator()
+        }
+        return AnimatorSet().apply {
+            playTogether(floatY, scaleX, scaleY)
+            start()
+        }
+    }
+
+    private fun stopFloatAnimations() {
+        leftFloatAnim?.cancel()
+        leftFloatAnim = null
+        rightFloatAnim?.cancel()
+        rightFloatAnim = null
     }
 
     private fun isBudActive(level: Int, charging: Boolean): Boolean =
         level in 1..100 || (level == 0 && charging)
 
-    private fun resolveSignature(formFactor: SonyFormFactor, battery: BatteryState): String {
-        if (formFactor != SonyFormFactor.TRUE_WIRELESS) return formFactor.name
-        val hasL = isBudActive(battery.left, battery.leftCharging)
-        val hasR = isBudActive(battery.right, battery.rightCharging)
-        return when {
-            hasL && !hasR -> "TWS_LEFT_CASE"
-            hasR && !hasL -> "TWS_CASE_RIGHT"
-            else -> "TWS_ALL"
-        }
-    }
-
-    private fun stopAnimations() {
-        leftUnit?.stopAnim()
-        caseUnit?.stopAnim()
-        rightUnit?.stopAnim()
-        singleUnit?.stopAnim()
-    }
-
-    private fun rebuildLayoutFor(formFactor: SonyFormFactor, battery: BatteryState) {
-        val sig = resolveSignature(formFactor, battery)
-        if (sig == currentSignature) return
-        currentSignature = sig
-
-        stopAnimations()
-        bodyContainer.removeAllViews()
-        leftUnit = null
-        caseUnit = null
-        rightUnit = null
-        singleUnit = null
-
-        when (sig) {
-            "TWS_LEFT_CASE" -> {
-                val l = IslandUnitView(context, context.getString(R.string.label_left_bud), R.drawable.img_xm4_left_bud, isDark, sansFont, true, 42)
-                val c = IslandUnitView(context, context.getString(R.string.label_charging_case), R.drawable.img_xm4_case, isDark, sansFont, false, 46)
-                leftUnit = l
-                caseUnit = c
-                bodyContainer.addView(l, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-                bodyContainer.addView(c, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-                l.startFloat(0L)
-                c.startFloat(120L)
-            }
-            "TWS_CASE_RIGHT" -> {
-                val c = IslandUnitView(context, context.getString(R.string.label_charging_case), R.drawable.img_xm4_case, isDark, sansFont, false, 46)
-                val r = IslandUnitView(context, context.getString(R.string.label_right_bud), R.drawable.img_xm4_right_bud, isDark, sansFont, true, 42)
-                caseUnit = c
-                rightUnit = r
-                bodyContainer.addView(c, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-                bodyContainer.addView(r, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-                c.startFloat(0L)
-                r.startFloat(120L)
-            }
-            "TWS_ALL" -> {
-                val l = IslandUnitView(context, context.getString(R.string.label_left_bud), R.drawable.img_xm4_left_bud, isDark, sansFont, true, 38)
-                val c = IslandUnitView(context, context.getString(R.string.label_charging_case), R.drawable.img_xm4_case, isDark, sansFont, false, 42)
-                val r = IslandUnitView(context, context.getString(R.string.label_right_bud), R.drawable.img_xm4_right_bud, isDark, sansFont, true, 38)
-                leftUnit = l
-                caseUnit = c
-                rightUnit = r
-                bodyContainer.addView(l, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-                bodyContainer.addView(c, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-                bodyContainer.addView(r, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-                l.startFloat(0L)
-                c.startFloat(100L)
-                r.startFloat(200L)
-            }
-            else -> {
-                val label = if (formFactor == SonyFormFactor.OVER_EAR) {
-                    context.getString(R.string.label_headphone)
-                } else {
-                    context.getString(R.string.label_neckband)
-                }
-                val s = IslandUnitView(context, label, R.drawable.img_sony_over_ear, isDark, sansFont, false, 50)
-                singleUnit = s
-                bodyContainer.addView(s, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-                s.startFloat(0L)
-            }
-        }
-    }
-
     fun updateDeviceAndBattery(newInfo: SonyDeviceInfo, battery: BatteryState) {
         deviceInfo = newInfo
-        titleView.text = newInfo.displayName
-        rebuildLayoutFor(newInfo.formFactor, battery)
+        configureForFormFactor(newInfo.formFactor)
 
         if (newInfo.formFactor == SonyFormFactor.TRUE_WIRELESS) {
-            leftUnit?.setLevel(
-                if (isBudActive(battery.left, battery.leftCharging)) battery.left else -1,
-                battery.leftCharging,
-            )
-            caseUnit?.setLevel(battery.case, battery.caseCharging)
-            rightUnit?.setLevel(
-                if (isBudActive(battery.right, battery.rightCharging)) battery.right else -1,
-                battery.rightCharging,
-            )
+            val hasL = isBudActive(battery.left, battery.leftCharging)
+            val hasR = isBudActive(battery.right, battery.rightCharging)
+
+            bindPercent(leftPercent, leftBolt, if (hasL) battery.left else -1, battery.leftCharging)
+            bindPercent(rightPercent, rightBolt, if (hasR) battery.right else -1, battery.rightCharging)
+
+            // Nếu chưa nhận dữ liệu tai nào (hoặc preview mặc định) -> mở cả 2 bên
+            val wantLeft = if (!hasL && !hasR) 1f else if (hasL) 1f else 0f
+            val wantRight = if (!hasL && !hasR) 1f else if (hasR) 1f else 0f
+
+            targetLeftExpand = wantLeft
+            targetRightExpand = wantRight
         } else {
-            singleUnit?.setLevel(battery.primarySingleLevel, battery.primarySingleCharging)
+            bindPercent(rightPercent, rightBolt, battery.primarySingleLevel, battery.primarySingleCharging)
+            targetLeftExpand = 1f
+            targetRightExpand = 1f
         }
+
+        requestLayout()
+        if (hasAppeared && !isCollapsing) {
+            animateTo(targetLeftExpand, targetRightExpand, durationMs = 360L, overshoot = true)
+        }
+    }
+
+    private fun bindPercent(tv: TextView, bolt: ImageView, level: Int, charging: Boolean) {
+        val valid = level in 0..100
+        tv.text = if (valid) "$level%" else "--"
+        tv.setTextColor(
+            when {
+                !valid -> 0xFF8E8E93.toInt()
+                !charging && level < 20 -> 0xFFFF453A.toInt()
+                else -> 0xFFFFFFFF.toInt()
+            }
+        )
+        bolt.visibility = if (charging && valid) View.VISIBLE else View.GONE
+    }
+
+    fun animateExpandIn(animate: Boolean = true) {
+        hasAppeared = true
+        isCollapsing = false
+        if (!animate) {
+            expandAnimator?.cancel()
+            leftExpand = targetLeftExpand
+            rightExpand = targetRightExpand
+            applyWingVisuals()
+            invalidate()
+            return
+        }
+        leftExpand = 0f
+        rightExpand = 0f
+        applyWingVisuals()
+        invalidate()
+        post {
+            if (!isCollapsing) {
+                animateTo(targetLeftExpand, targetRightExpand, durationMs = 460L, overshoot = true)
+            }
+        }
+    }
+
+    fun animateCollapseOut(onEnd: () -> Unit) {
+        if (isCollapsing) return
+        isCollapsing = true
+        animateTo(0f, 0f, durationMs = 260L, overshoot = false, onEnd = onEnd)
+    }
+
+    private fun animateTo(
+        toLeft: Float,
+        toRight: Float,
+        durationMs: Long,
+        overshoot: Boolean,
+        onEnd: (() -> Unit)? = null,
+    ) {
+        expandAnimator?.cancel()
+        val fromLeft = leftExpand
+        val fromRight = rightExpand
+        expandAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = durationMs
+            interpolator = if (overshoot) OvershootInterpolator(1.05f) else DecelerateInterpolator(1.8f)
+            addUpdateListener { anim ->
+                val t = anim.animatedValue as Float
+                leftExpand = (fromLeft + (toLeft - fromLeft) * t).coerceAtLeast(0f)
+                rightExpand = (fromRight + (toRight - fromRight) * t).coerceAtLeast(0f)
+                applyWingVisuals()
+                invalidate()
+            }
+            if (onEnd != null) {
+                addListener(object : android.animation.AnimatorListenerAdapter() {
+                    private var cancelled = false
+                    override fun onAnimationCancel(animation: android.animation.Animator) {
+                        cancelled = true
+                    }
+
+                    override fun onAnimationEnd(animation: android.animation.Animator) {
+                        if (!cancelled) onEnd()
+                    }
+                })
+            }
+            start()
+        }
+    }
+
+    private fun applyWingVisuals() {
+        val lVis = ((leftExpand - 0.16f) / 0.62f).coerceIn(0f, 1f)
+        leftWing.alpha = lVis
+        leftWing.translationX = (1f - leftExpand.coerceIn(0f, 1f)) * (10f * d)
+
+        val rVis = ((rightExpand - 0.16f) / 0.62f).coerceIn(0f, 1f)
+        rightWing.alpha = rVis
+        rightWing.translationX = -(1f - rightExpand.coerceIn(0f, 1f)) * (10f * d)
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val hSpec = MeasureSpec.makeMeasureSpec(pillHeightPx, MeasureSpec.EXACTLY)
+        val wChildSpec = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+        leftWing.measure(wChildSpec, hSpec)
+        rightWing.measure(wChildSpec, hSpec)
+
+        val maxWing = maxOf(leftWing.measuredWidth, rightWing.measuredWidth)
+        // Đệm 16dp mỗi bên để hiệu ứng overshoot không bị cắt mép cửa sổ
+        val desiredWidth = effectiveGapPx + maxWing * 2 + (32 * d).toInt()
+        val finalW = resolveSize(desiredWidth, widthMeasureSpec)
+        setMeasuredDimension(finalW, pillHeightPx + (4 * d).toInt())
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        val centerX = width / 2
+        val halfGap = effectiveGapPx / 2
+        val vTop = 0
+
+        leftWing.layout(
+            centerX - halfGap - leftWing.measuredWidth,
+            vTop,
+            centerX - halfGap,
+            vTop + pillHeightPx,
+        )
+        rightWing.layout(
+            centerX + halfGap,
+            vTop,
+            centerX + halfGap + rightWing.measuredWidth,
+            vTop + pillHeightPx,
+        )
+    }
+
+    private fun currentPillBounds(): Pair<Float, Float> {
+        val centerX = width / 2f
+        val halfGap = effectiveGapPx / 2f
+        val pLeft = centerX - halfGap - leftWing.measuredWidth * leftExpand
+        val pRight = centerX + halfGap + rightWing.measuredWidth * rightExpand
+        return pLeft to pRight
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        val (pLeft, pRight) = currentPillBounds()
+        val inset = borderPaint.strokeWidth / 2f
+        pillRect.set(pLeft + inset, inset, pRight - inset, pillHeightPx - inset)
+        pillPath.reset()
+        pillPath.addRoundRect(pillRect, cornerRadiusPx, cornerRadiusPx, Path.Direction.CW)
+
+        canvas.drawPath(pillPath, fillPaint)
+        canvas.drawPath(pillPath, borderPaint)
+
+        val save = canvas.save()
+        canvas.clipPath(pillPath)
+        super.dispatchDraw(canvas)
+        canvas.restoreToCount(save)
     }
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        val (pLeft, pRight) = currentPillBounds()
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                dragStartX = event.rawX
                 dragStartY = event.rawY
+                touchInsidePill = event.x in (pLeft - 8 * d)..(pRight + 8 * d)
+                if (!touchInsidePill) {
+                    onDismissClick()
+                    return true
+                }
                 onInteraction()
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
+                if (!touchInsidePill) return false
                 val rawDy = event.rawY - dragStartY
-                val dy = if (rawDy <= 0f) rawDy else rawDy * 0.2f
-                translationY = dy
-                val ratio = ((-rawDy).coerceAtLeast(0f) / (120f * d)).coerceIn(0f, 1f)
-                alpha = 1f - ratio * 0.65f
+                translationY = if (rawDy < 0f) rawDy * 0.45f else rawDy * 0.1f
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (!touchInsidePill) return false
                 val dy = event.rawY - dragStartY
+                val dx = event.rawX - dragStartX
+                animate().translationY(0f).setDuration(180L).start()
                 when {
-                    dy < -34 * d -> onDismissClick()
-                    abs(dy) < 8 * d && event.actionMasked == MotionEvent.ACTION_UP -> {
-                        animate().translationY(0f).alpha(1f).setDuration(180L)
-                            .setInterpolator(OvershootInterpolator(0.7f)).start()
+                    dy < -22 * d -> onDismissClick()
+                    abs(dy) < 8 * d && abs(dx) < 8 * d && event.actionMasked == MotionEvent.ACTION_UP -> {
+                        if (!isPreview) {
+                            onOpenAppClick()
+                        } else {
+                            // Xem thử: chạm vào đảo để phát lại hiệu ứng co giãn từ giọt nước
+                            animateExpandIn(animate = true)
+                        }
                         performClick()
-                    }
-                    else -> {
-                        animate().translationY(0f).alpha(1f).setDuration(200L)
-                            .setInterpolator(OvershootInterpolator(0.75f)).start()
                     }
                 }
                 return true
@@ -322,162 +465,9 @@ class OriginIslandPopupView(
     override fun performClick(): Boolean = super.performClick()
 
     override fun onDetachedFromWindow() {
-        stopAnimations()
+        expandAnimator?.cancel()
+        expandAnimator = null
+        stopFloatAnimations()
         super.onDetachedFromWindow()
-    }
-
-    private class IslandUnitView(
-        context: Context,
-        labelText: String,
-        drawableRes: Int,
-        private val isDark: Boolean,
-        sansFont: Typeface?,
-        isBudSideBadge: Boolean,
-        imageSizeDp: Int,
-    ) : LinearLayout(context) {
-
-        private val d = resources.displayMetrics.density
-        private val productImage: ImageView
-        private val percentText: TextView
-        private val chargingIcon: ImageView
-        private var animSet: AnimatorSet? = null
-
-        init {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER
-            clipChildren = false
-            clipToPadding = false
-            setPadding((4 * d).toInt(), 0, (4 * d).toInt(), 0)
-
-            val imgSizePx = (imageSizeDp * d).toInt()
-            productImage = ImageView(context).apply {
-                setImageResource(drawableRes)
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                contentDescription = labelText
-            }
-            addView(productImage, LayoutParams(imgSizePx, imgSizePx))
-
-            val textCol = LinearLayout(context).apply {
-                orientation = VERTICAL
-                gravity = Gravity.CENTER_HORIZONTAL
-                setPadding((5 * d).toInt(), 0, 0, 0)
-            }
-
-            val pctRow = LinearLayout(context).apply {
-                orientation = HORIZONTAL
-                gravity = Gravity.CENTER
-            }
-            percentText = TextView(context).apply {
-                text = "--"
-                textSize = 13.5f
-                typeface = Typeface.create(sansFont ?: Typeface.DEFAULT_BOLD, Typeface.BOLD)
-                fontFeatureSettings = "tnum"
-                setTextColor(if (isDark) 0xFFFFFFFF.toInt() else 0xFF09090B.toInt())
-                includeFontPadding = false
-                maxLines = 1
-            }
-            chargingIcon = ImageView(context).apply {
-                setImageResource(R.drawable.ic_bolt_charge)
-                setColorFilter(0xFF28CD41.toInt())
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                visibility = View.GONE
-                contentDescription = context.getString(R.string.label_charging)
-            }
-            pctRow.addView(percentText, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-            pctRow.addView(
-                chargingIcon,
-                LayoutParams((14 * d).toInt(), (15 * d).toInt()).apply {
-                    gravity = Gravity.CENTER_VERTICAL
-                    leftMargin = (1 * d).toInt()
-                },
-            )
-            textCol.addView(pctRow, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-
-            val labelColor = if (isDark) 0xFFFFFFFF.toInt() else 0xFF09090B.toInt()
-            if (isBudSideBadge) {
-                val badgePx = (16 * d).toInt()
-                val badge = TextView(context).apply {
-                    text = labelText
-                    textSize = 9.5f
-                    typeface = Typeface.create(sansFont ?: Typeface.DEFAULT_BOLD, Typeface.BOLD)
-                    setTextColor(labelColor)
-                    gravity = Gravity.CENTER
-                    includeFontPadding = false
-                    maxLines = 1
-                    background = GradientDrawable().apply {
-                        shape = GradientDrawable.OVAL
-                        setColor(0xFFD93025.toInt())
-                    }
-                }
-                textCol.addView(
-                    badge,
-                    LayoutParams(badgePx, badgePx).apply {
-                        topMargin = (3 * d).toInt()
-                    },
-                )
-            } else {
-                val label = TextView(context).apply {
-                    text = labelText
-                    textSize = 10f
-                    typeface = Typeface.create(sansFont ?: Typeface.DEFAULT_BOLD, Typeface.BOLD)
-                    setTextColor(labelColor)
-                    gravity = Gravity.CENTER
-                    includeFontPadding = false
-                    maxLines = 1
-                }
-                textCol.addView(
-                    label,
-                    LayoutParams(LayoutParams.WRAP_CONTENT, (16 * d).toInt()).apply {
-                        topMargin = (3 * d).toInt()
-                    },
-                )
-            }
-
-            addView(textCol, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-        }
-
-        fun setLevel(level: Int, charging: Boolean) {
-            val valid = level in 0..100
-            percentText.text = if (valid) "$level%" else "--"
-            percentText.setTextColor(
-                when {
-                    !valid -> if (isDark) 0xFF6E6E77.toInt() else 0xFF9CA3AF.toInt()
-                    !charging && level < 20 -> 0xFFFF453A.toInt()
-                    else -> if (isDark) 0xFFFFFFFF.toInt() else 0xFF09090B.toInt()
-                }
-            )
-            chargingIcon.visibility = if (charging && valid) View.VISIBLE else View.GONE
-        }
-
-        fun startFloat(delayMs: Long) {
-            stopAnim()
-            val floatY = ObjectAnimator.ofFloat(productImage, View.TRANSLATION_Y, 0f, -2.5f * d, 0f).apply {
-                duration = 2400L
-                startDelay = delayMs
-                repeatCount = ValueAnimator.INFINITE
-                interpolator = AccelerateDecelerateInterpolator()
-            }
-            val scale = ObjectAnimator.ofFloat(productImage, View.SCALE_X, 1f, 1.04f, 1f).apply {
-                duration = 2400L
-                startDelay = delayMs
-                repeatCount = ValueAnimator.INFINITE
-                interpolator = AccelerateDecelerateInterpolator()
-            }
-            val scaleY = ObjectAnimator.ofFloat(productImage, View.SCALE_Y, 1f, 1.04f, 1f).apply {
-                duration = 2400L
-                startDelay = delayMs
-                repeatCount = ValueAnimator.INFINITE
-                interpolator = AccelerateDecelerateInterpolator()
-            }
-            animSet = AnimatorSet().apply {
-                playTogether(floatY, scale, scaleY)
-                start()
-            }
-        }
-
-        fun stopAnim() {
-            animSet?.cancel()
-            animSet = null
-        }
     }
 }

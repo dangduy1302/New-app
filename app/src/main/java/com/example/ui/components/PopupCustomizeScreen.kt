@@ -193,194 +193,155 @@ fun PopupCustomizeScreen(
 private fun OriginIslandMockPreview(
     deviceInfo: SonyDeviceInfo,
     battery: BatteryState,
-    isDarkCard: Boolean,
+    @Suppress("UNUSED_PARAMETER") isDarkCard: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val textColor = if (isDarkCard) PorcelainText else ObsidianInk
+    val hasL = battery.left in 1..100 || (battery.left == 0 && battery.leftCharging)
+    val hasR = battery.right in 1..100 || (battery.right == 0 && battery.rightCharging)
+    val showLeft = deviceInfo.formFactor != SonyFormFactor.TRUE_WIRELESS || hasL || !hasR
+    val showRight = deviceInfo.formFactor != SonyFormFactor.TRUE_WIRELESS || hasR || !hasL
 
     LiquidGlassCard(
         modifier = modifier.fillMaxWidth(),
         cornerRadius = 30.dp,
-        darkOverride = isDarkCard,
-        contentPadding = 16.dp,
-        elevation = if (isDarkCard) 18.dp else 12.dp,
+        contentPadding = 22.dp,
+        elevation = 10.dp,
         onClick = onClick,
     ) {
         Column(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            // Chấm camera mô phỏng vị trí đục lỗ
-            Box(
-                modifier = Modifier
-                    .size(10.dp)
-                    .clip(CircleShape)
-                    .background(if (isDarkCard) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.14f)),
-            )
             Spacer(modifier = Modifier.height(8.dp))
-
             Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(Color.Black)
+                    .height(36.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center,
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(HeyEmeraldBright),
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = deviceInfo.displayName,
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Bold,
-                    ),
-                    color = textColor,
-                    maxLines = 1,
-                )
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            if (deviceInfo.formFactor == SonyFormFactor.TRUE_WIRELESS) {
-                val hasL = battery.left in 1..100 || (battery.left == 0 && battery.leftCharging)
-                val hasR = battery.right in 1..100 || (battery.right == 0 && battery.rightCharging)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (hasL || !hasR) {
-                        IslandPreviewUnit(
-                            label = stringResource(R.string.label_left_bud),
+                if (showLeft) {
+                    Spacer(modifier = Modifier.width(10.dp))
+                    if (deviceInfo.formFactor == SonyFormFactor.TRUE_WIRELESS) {
+                        IslandMiniBudSide(
                             drawableRes = R.drawable.img_xm4_left_bud,
                             level = if (hasL) battery.left else -1,
                             charging = battery.leftCharging,
-                            isBudBadge = true,
-                            isDarkCard = isDarkCard,
-                            imageSizeDp = 38,
+                            imageFirst = true,
+                        )
+                    } else {
+                        Image(
+                            painter = painterResource(id = R.drawable.img_sony_over_ear),
+                            contentDescription = stringResource(R.string.label_headphone),
+                            modifier = Modifier.size(24.dp),
+                            contentScale = ContentScale.Fit,
                         )
                     }
-                    IslandPreviewUnit(
-                        label = stringResource(R.string.label_charging_case),
-                        drawableRes = R.drawable.img_xm4_case,
-                        level = battery.case,
-                        charging = battery.caseCharging,
-                        isBudBadge = false,
-                        isDarkCard = isDarkCard,
-                        imageSizeDp = 42,
-                    )
-                    if (hasR || !hasL) {
-                        IslandPreviewUnit(
-                            label = stringResource(R.string.label_right_bud),
+                    Spacer(modifier = Modifier.width(8.dp))
+                } else {
+                    Spacer(modifier = Modifier.width(9.dp))
+                }
+
+                // Chấm camera đục lỗ nằm giữa thanh đen
+                Box(
+                    modifier = Modifier
+                        .size(16.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF1A1C22)),
+                )
+
+                if (showRight) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    if (deviceInfo.formFactor == SonyFormFactor.TRUE_WIRELESS) {
+                        IslandMiniBudSide(
                             drawableRes = R.drawable.img_xm4_right_bud,
                             level = if (hasR) battery.right else -1,
                             charging = battery.rightCharging,
-                            isBudBadge = true,
-                            isDarkCard = isDarkCard,
-                            imageSizeDp = 38,
+                            imageFirst = false,
+                        )
+                    } else {
+                        IslandMiniPercentOnly(
+                            level = battery.primarySingleLevel,
+                            charging = battery.primarySingleCharging,
                         )
                     }
+                    Spacer(modifier = Modifier.width(10.dp))
+                } else {
+                    Spacer(modifier = Modifier.width(9.dp))
                 }
-            } else {
-                IslandPreviewUnit(
-                    label = if (deviceInfo.formFactor == SonyFormFactor.OVER_EAR) {
-                        stringResource(R.string.label_headphone)
-                    } else {
-                        stringResource(R.string.label_neckband)
-                    },
-                    drawableRes = R.drawable.img_sony_over_ear,
-                    level = battery.primarySingleLevel,
-                    charging = battery.primarySingleCharging,
-                    isBudBadge = false,
-                    isDarkCard = isDarkCard,
-                    imageSizeDp = 48,
-                )
             }
-            Spacer(modifier = Modifier.height(2.dp))
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = "Chạm để xem thử hiệu ứng dãn từ camera",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
         }
     }
 }
 
 @Composable
-private fun IslandPreviewUnit(
-    label: String,
+private fun IslandMiniBudSide(
     drawableRes: Int,
     level: Int,
     charging: Boolean,
-    isBudBadge: Boolean,
-    isDarkCard: Boolean,
-    imageSizeDp: Int,
+    imageFirst: Boolean,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (imageFirst) {
+            Image(
+                painter = painterResource(id = drawableRes),
+                contentDescription = stringResource(R.string.label_left_bud),
+                modifier = Modifier.size(24.dp),
+                contentScale = ContentScale.Fit,
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            IslandMiniPercentOnly(level = level, charging = charging)
+        } else {
+            IslandMiniPercentOnly(level = level, charging = charging)
+            Spacer(modifier = Modifier.width(4.dp))
+            Image(
+                painter = painterResource(id = drawableRes),
+                contentDescription = stringResource(R.string.label_right_bud),
+                modifier = Modifier.size(24.dp),
+                contentScale = ContentScale.Fit,
+            )
+        }
+    }
+}
+
+@Composable
+private fun IslandMiniPercentOnly(
+    level: Int,
+    charging: Boolean,
 ) {
     val valid = level in 0..100
-    val textColor = if (isDarkCard) PorcelainText else ObsidianInk
     val levelColor = when {
-        !valid -> if (isDarkCard) Color(0xFF6E6E77) else Color(0xFF9CA3AF)
+        !valid -> Color(0xFF8E8E93)
         !charging && level < 20 -> BatteryLowCoral
-        else -> textColor
+        else -> Color.White
     }
-
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Image(
-            painter = painterResource(id = drawableRes),
-            contentDescription = label,
-            modifier = Modifier.size(imageSizeDp.dp),
-            contentScale = ContentScale.Fit,
+        Text(
+            text = if (valid) "$level%" else "--",
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold,
+                fontFeatureSettings = "tnum",
+            ),
+            color = levelColor,
+            maxLines = 1,
         )
-        Spacer(modifier = Modifier.width(5.dp))
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = if (valid) "$level%" else "--",
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFeatureSettings = "tnum",
-                    ),
-                    color = levelColor,
-                    maxLines = 1,
-                )
-                if (charging && valid) {
-                    Icon(
-                        imageVector = Icons.Rounded.Bolt,
-                        contentDescription = stringResource(R.string.label_charging),
-                        tint = HeyEmeraldBright,
-                        modifier = Modifier.size(14.dp),
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(3.dp))
-            if (isBudBadge) {
-                Box(
-                    modifier = Modifier
-                        .size(16.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFFD93025)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.Bold,
-                        ),
-                        color = textColor,
-                        maxLines = 1,
-                    )
-                }
-            } else {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                    ),
-                    color = textColor,
-                    maxLines = 1,
-                )
-            }
+        if (charging && valid) {
+            Icon(
+                imageVector = Icons.Rounded.Bolt,
+                contentDescription = stringResource(R.string.label_charging),
+                tint = HeyEmeraldBright,
+                modifier = Modifier.size(12.dp),
+            )
         }
     }
 }
