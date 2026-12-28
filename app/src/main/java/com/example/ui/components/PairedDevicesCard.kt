@@ -13,8 +13,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BluetoothDisabled
-import androidx.compose.material.icons.rounded.Earbuds
-import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -25,12 +23,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.bluetooth.SonyFormFactor
 import com.example.ui.PairedDeviceInfo
 import com.example.ui.theme.HeyEmeraldBright
-import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.SonyGold
 
 @Composable
@@ -97,10 +94,6 @@ fun PairedDevicesCard(
 @Composable
 private fun PairedDeviceRow(device: PairedDeviceInfo) {
     val sony = device.sonyInfo
-    val icon = when (sony?.formFactor) {
-        SonyFormFactor.TRUE_WIRELESS -> Icons.Rounded.Earbuds
-        else -> Icons.Rounded.Headphones
-    }
 
     Surface(
         shape = RoundedCornerShape(18.dp),
@@ -112,32 +105,14 @@ private fun PairedDeviceRow(device: PairedDeviceInfo) {
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (device.isSonyHeadphone) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(22.dp),
+            Text(
+                text = sony?.displayName ?: device.rawName,
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = sony?.displayName ?: device.rawName,
-                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                val subtitle = when {
-                    sony != null && sony.displayName != device.rawName -> "${device.rawName} • ${device.address}"
-                    device.address.isNotBlank() -> device.address
-                    else -> ""
-                }
-                if (subtitle.isNotBlank()) {
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
 
             Spacer(modifier = Modifier.width(8.dp))
 

@@ -16,9 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Security
-import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -41,7 +39,6 @@ fun PermissionsAndServiceCard(
     permissions: PermissionStatus,
     serviceRunning: Boolean,
     onRequestNextPermission: () -> Unit,
-    onToggleService: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val requiresBt = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
@@ -158,21 +155,6 @@ fun PermissionsAndServiceCard(
                 }
             }
         }
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        LiquidGlassPillButton(
-            text = if (serviceRunning) {
-                stringResource(R.string.action_stop_service)
-            } else {
-                stringResource(R.string.action_start_service)
-            },
-            leadingIcon = if (serviceRunning) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
-            primary = !serviceRunning,
-            onClick = onToggleService,
-            modifier = Modifier.fillMaxWidth(),
-            testTag = "service_toggle_button",
-        )
 
         Spacer(modifier = Modifier.height(14.dp))
 

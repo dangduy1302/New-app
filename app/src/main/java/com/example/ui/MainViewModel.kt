@@ -265,4 +265,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setPreviewModelCode(modelCode: String) {
         viewModelScope.launch { settingsRepository.setPreviewModelCode(modelCode) }
     }
+
+    fun setYieldToSoundConnect(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setYieldToSoundConnect(enabled)
+            if (uiState.value.liveState.serviceRunning) {
+                val intent = Intent(appContext, BudsMonitorService::class.java).apply {
+                    action = BudsMonitorService.ACTION_YIELD_MODE_CHANGED
+                }
+                appContext.startService(intent)
+            }
+        }
+    }
 }

@@ -309,6 +309,9 @@ fun SonyBudsAppScreen(
                                     onRefreshBattery = { viewModel.refreshBattery() },
                                     onRequestNextPermission = ::requestNextMissingPermission,
                                     onToggleService = ::handleToggleService,
+                                    onToggleYieldMode = {
+                                        viewModel.setYieldToSoundConnect(!uiState.settings.yieldToSoundConnect)
+                                    },
                                 )
                             } else {
                                 val selectedPreset = viewModel.resolvePreviewDevice(uiState)
@@ -368,11 +371,15 @@ private fun HomeDashboardContent(
     onRefreshBattery: () -> Unit,
     onRequestNextPermission: () -> Unit,
     onToggleService: () -> Unit,
+    onToggleYieldMode: () -> Unit,
 ) {
     BatteryShowcaseCard(
         liveState = uiState.liveState,
         showProductImages = true,
+        yieldToSoundConnect = uiState.settings.yieldToSoundConnect,
         onPreviewPopup = onPreviewPopup,
+        onToggleService = onToggleService,
+        onToggleYieldMode = onToggleYieldMode,
         onRefreshBattery = onRefreshBattery,
     )
 
@@ -380,7 +387,6 @@ private fun HomeDashboardContent(
         permissions = uiState.permissions,
         serviceRunning = uiState.liveState.serviceRunning,
         onRequestNextPermission = onRequestNextPermission,
-        onToggleService = onToggleService,
     )
 
     PairedDevicesCard(

@@ -31,6 +31,7 @@ data class PopupSettings(
     val autoShowOnConnect: Boolean = true,
     val showProductImages: Boolean = true,
     val previewModelCode: String = "WF-1000XM5",
+    val yieldToSoundConnect: Boolean = false,
 )
 
 class SettingsRepository(private val context: Context) {
@@ -42,6 +43,7 @@ class SettingsRepository(private val context: Context) {
         val AUTO_SHOW = booleanPreferencesKey("auto_show_on_connect")
         val SHOW_IMAGES = booleanPreferencesKey("show_product_images")
         val PREVIEW_MODEL = stringPreferencesKey("preview_model_code")
+        val YIELD_TO_SOUND_CONNECT = booleanPreferencesKey("yield_to_sound_connect")
     }
 
     val settings: Flow<PopupSettings> = context.budsDataStore.data.map { prefs ->
@@ -60,6 +62,7 @@ class SettingsRepository(private val context: Context) {
             autoShowOnConnect = true,
             showProductImages = true,
             previewModelCode = prefs[Keys.PREVIEW_MODEL]?.takeIf { it.isNotBlank() } ?: "WF-1000XM5",
+            yieldToSoundConnect = prefs[Keys.YIELD_TO_SOUND_CONNECT] ?: false,
         )
     }
 
@@ -85,5 +88,9 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setPreviewModelCode(modelCode: String) {
         context.budsDataStore.edit { it[Keys.PREVIEW_MODEL] = modelCode }
+    }
+
+    suspend fun setYieldToSoundConnect(enabled: Boolean) {
+        context.budsDataStore.edit { it[Keys.YIELD_TO_SOUND_CONNECT] = enabled }
     }
 }

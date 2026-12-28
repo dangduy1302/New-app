@@ -10,6 +10,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,8 +26,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
-import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -79,7 +82,10 @@ private enum class ComposeMotionKind {
 fun BatteryShowcaseCard(
     liveState: BudsLiveState,
     showProductImages: Boolean,
+    yieldToSoundConnect: Boolean,
     onPreviewPopup: () -> Unit,
+    onToggleService: () -> Unit,
+    onToggleYieldMode: () -> Unit,
     onRefreshBattery: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -225,29 +231,102 @@ fun BatteryShowcaseCard(
         ) {
             LiquidGlassPillButton(
                 text = stringResource(R.string.action_preview_popup),
-                leadingIcon = Icons.Rounded.OpenInNew,
                 primary = true,
+                height = 48.dp,
                 onClick = onPreviewPopup,
                 modifier = Modifier.weight(1f),
                 testTag = "preview_popup_button",
             )
 
-            if (liveState.serviceRunning) {
+            LiquidGlassPillButton(
+                text = if (liveState.serviceRunning) "Tắt" else "Bật",
+                leadingIcon = if (liveState.serviceRunning) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                primary = false,
+                height = 48.dp,
+                onClick = onToggleService,
+                testTag = "service_toggle_button",
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = if (yieldToSoundConnect) {
+                    "Nhường kênh: Bật (Sound Connect)"
+                } else {
+                    "Giữ kênh đọc pin liên tục"
+                },
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 12.sp,
+                    fontWeight = if (yieldToSoundConnect) FontWeight.SemiBold else FontWeight.Normal,
+                ),
+                color = if (yieldToSoundConnect) HeyEmeraldBright else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+            )
+
+            Spacer(modifier = Modifier.width(8.dp))
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Box(
                     modifier = Modifier
-                        .size(50.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                        .testTag("refresh_battery_button")
-                        .clickable(onClick = onRefreshBattery),
+                        .background(
+                            if (yieldToSoundConnect) {
+                                HeyEmeraldBright.copy(alpha = 0.16f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            }
+                        )
+                        .then(
+                            if (yieldToSoundConnect) {
+                                Modifier.border(
+                                    width = 1.dp,
+                                    color = HeyEmeraldBright.copy(alpha = 0.65f),
+                                    shape = CircleShape,
+                                )
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .testTag("yield_channel_button")
+                        .clickable(onClick = onToggleYieldMode),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = stringResource(R.string.action_refresh_battery),
-                        tint = MaterialTheme.colorScheme.onSurface,
+                        imageVector = Icons.Rounded.SwapHoriz,
+                        contentDescription = "Chế độ nhường kênh cho Sony Sound Connect",
+                        tint = if (yieldToSoundConnect) HeyEmeraldBright else MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(22.dp),
                     )
+                }
+
+                if (liveState.serviceRunning) {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .testTag("refresh_battery_button")
+                            .clickable(onClick = onRefreshBattery),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = stringResource(R.string.action_refresh_battery),
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
                 }
             }
         }
