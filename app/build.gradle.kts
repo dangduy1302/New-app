@@ -16,7 +16,7 @@ android {
     applicationId = "com.aistudio.sonybuds.xm4pop"
     minSdk = 24
     targetSdk = 36
-    versionCode = 2
+    versionCode = 7
     versionName = "2.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

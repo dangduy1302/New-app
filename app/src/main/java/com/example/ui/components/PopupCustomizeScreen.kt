@@ -205,7 +205,7 @@ private fun OriginIslandMockPreview(
     LiquidGlassCard(
         modifier = modifier.fillMaxWidth(),
         cornerRadius = 30.dp,
-        contentPadding = 22.dp,
+        contentPadding = 18.dp,
         elevation = 10.dp,
         onClick = onClick,
     ) {
@@ -213,7 +213,38 @@ private fun OriginIslandMockPreview(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Spacer(modifier = Modifier.height(8.dp))
+            // Mô phỏng thanh trạng thái & camera đục lỗ phía trên để thấy khoảng cách thả xuống
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "15:14",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                )
+                Box(
+                    modifier = Modifier
+                        .size(11.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f)),
+                )
+                Text(
+                    text = "74%",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
             Row(
                 modifier = Modifier
                     .clip(CircleShape)
@@ -239,21 +270,20 @@ private fun OriginIslandMockPreview(
                             contentScale = ContentScale.Fit,
                         )
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
-                } else {
-                    Spacer(modifier = Modifier.width(9.dp))
+                    Spacer(modifier = Modifier.width(10.dp))
                 }
 
-                // Chấm camera đục lỗ nằm giữa thanh đen
-                Box(
-                    modifier = Modifier
-                        .size(16.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFF1A1C22)),
-                )
+                if (showLeft && showRight) {
+                    Box(
+                        modifier = Modifier
+                            .size(3.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.3f)),
+                    )
+                }
 
                 if (showRight) {
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(10.dp))
                     if (deviceInfo.formFactor == SonyFormFactor.TRUE_WIRELESS) {
                         IslandMiniBudSide(
                             drawableRes = R.drawable.img_xm4_right_bud,
@@ -268,13 +298,11 @@ private fun OriginIslandMockPreview(
                         )
                     }
                     Spacer(modifier = Modifier.width(10.dp))
-                } else {
-                    Spacer(modifier = Modifier.width(9.dp))
                 }
             }
             Spacer(modifier = Modifier.height(10.dp))
             Text(
-                text = "Chạm để xem thử hiệu ứng dãn từ camera",
+                text = "Chạm để xem thử hiệu ứng thả xuống & dãn",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,

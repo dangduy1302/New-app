@@ -418,6 +418,7 @@ class HeyMelodyPopupView(
     private var deviceInfo: SonyDeviceInfo,
     private val isPreview: Boolean,
     private val settings: PopupSettings,
+    initialBattery: BatteryState = BatteryState(),
     private val onDismissClick: () -> Unit,
     private val onOpenAppClick: () -> Unit,
     private val onInteraction: () -> Unit,
@@ -492,7 +493,7 @@ class HeyMelodyPopupView(
             }
         }
 
-        rebuildLayoutFor(deviceInfo.formFactor, BatteryState())
+        rebuildLayoutFor(deviceInfo.formFactor, initialBattery)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {

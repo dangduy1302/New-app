@@ -1,5 +1,7 @@
 package com.example.overlay
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.AnimatorSet
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
@@ -28,27 +30,30 @@ import com.example.bluetooth.SonyFormFactor
 import kotlin.math.abs
 
 /**
- * Popup "Trên đảo" mô phỏng Dynamic Island / Origin Island:
- * - Không chấm xanh, không tên model, không pin Case.
- * - Nền đen tuyền khớp chiều cao camera đục lỗ; bắt đầu từ chính giọt nước camera rồi dãn mượt
- *   sang trái/phải (hoặc chỉ 1 bên L/R khi kết nối 1 tai).
- * - Giữ nguyên hiệu ứng lơ lửng của 2 tai nghe thu nhỏ, báo đỏ < 20%, tia sét xanh khi sạc.
+ * Popup "Trên đảo" phiên bản thả xuống ngay dưới thanh trạng thái / camera OriginOS:
+ * - Không đè lên đồng hồ, biểu tượng OriginOS hay giọt nước camera.
+ * - Hiệu ứng 2 nhịp mượt mà:
+ *   1) Viên tròn đen nhỏ rớt nhẹ từ vùng camera xuống dưới thanh trạng thái.
+ *   2) Thanh đen dãn ra 2 bên nếu kết nối 2 tai (hoặc chỉ 1 bên L/R nếu kết nối 1 tai).
+ * - Khi đóng: co ngang về viên tròn rồi kéo ngược lên trên và mờ dần.
+ * - Nhận initialBattery ngay khi tạo để tuyệt đối không bị nháy 2 tai khi chỉ kết nối 1 tai.
  */
 @SuppressLint("ViewConstructor")
 class OriginIslandPopupView(
     context: Context,
     private var deviceInfo: SonyDeviceInfo,
+    initialBattery: BatteryState,
     private val isPreview: Boolean,
-    val pillHeightPx: Int,
-    private val cutoutGapPx: Int,
+    private val dropDistancePx: Int,
     private val onDismissClick: () -> Unit,
     private val onOpenAppClick: () -> Unit,
     private val onInteraction: () -> Unit,
 ) : FrameLayout(context) {
 
     private val d = resources.displayMetrics.density
-    private val effectiveGapPx: Int = cutoutGapPx.coerceAtLeast(pillHeightPx)
+    val pillHeightPx: Int = (36 * d).toInt()
     private val cornerRadiusPx: Float = pillHeightPx / 2f
+    private val baseCircleWidthPx: Int = pillHeightPx
 
     private val pillRect = RectF()
     private val pillPath = Path()
@@ -57,16 +62,20 @@ class OriginIslandPopupView(
         style = Paint.Style.FILL
     }
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0x26FFFFFF
+        color = 0x2EFFFFFF
         style = Paint.Style.STROKE
         strokeWidth = 0.75f * d
+    }
+    private val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x4DFFFFFF
+        style = Paint.Style.FILL
     }
 
     private val sansFont: Typeface? = runCatching {
         ResourcesCompat.getFont(context, R.font.plus_jakarta_sans)
     }.getOrNull()
 
-    private val budImgSizePx: Int = (pillHeightPx - (5 * d).toInt()).coerceIn((20 * d).toInt(), (28 * d).toInt())
+    private val budImgSizePx: Int = (24 * d).toInt()
 
     private val leftWing: LinearLayout
     private val rightWing: LinearLayout
@@ -81,8 +90,12 @@ class OriginIslandPopupView(
     private var rightExpand = 0f
     private var targetLeftExpand = 0f
     private var targetRightExpand = 0f
-    private var expandAnimator: ValueAnimator? = null
+    private var dropOffsetY = 0f
+    private var currentAlpha = 1f
+
+    private var activeAnim: Animator? = null
     private var isCollapsing = false
+    private var hasAppeared = false
 
     private var leftFloatAnim: AnimatorSet? = null
     private var rightFloatAnim: AnimatorSet? = null
@@ -91,13 +104,12 @@ class OriginIslandPopupView(
     private var dragStartY = 0f
     private var dragStartX = 0f
     private var touchInsidePill = false
-    private var hasAppeared = false
 
     init {
         setWillNotDraw(false)
         clipChildren = false
         clipToPadding = false
-        elevation = 20f * d
+        elevation = 16f * d
 
         leftImage = ImageView(context).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
@@ -109,7 +121,7 @@ class OriginIslandPopupView(
         leftWing = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding((9 * d).toInt(), 0, (4 * d).toInt(), 0)
+            setPadding((10 * d).toInt(), 0, (10 * d).toInt(), 0)
             alpha = 0f
             addView(leftImage, LinearLayout.LayoutParams(budImgSizePx, budImgSizePx))
             addView(
@@ -137,7 +149,7 @@ class OriginIslandPopupView(
         rightWing = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding((4 * d).toInt(), 0, (9 * d).toInt(), 0)
+            setPadding((10 * d).toInt(), 0, (10 * d).toInt(), 0)
             alpha = 0f
             addView(
                 rightPercent,
@@ -163,12 +175,13 @@ class OriginIslandPopupView(
         addView(leftWing, LayoutParams(LayoutParams.WRAP_CONTENT, pillHeightPx))
         addView(rightWing, LayoutParams(LayoutParams.WRAP_CONTENT, pillHeightPx))
 
-        configureForFormFactor(deviceInfo.formFactor)
+        // Khởi tạo ngay theo dữ liệu pin thực tế để tránh nháy 2 tai khi chỉ kết nối 1 tai
+        updateDeviceAndBattery(deviceInfo, initialBattery)
     }
 
     private fun createPercentText(): TextView = TextView(context).apply {
         text = "--"
-        textSize = 11.5f
+        textSize = 12f
         typeface = Typeface.create(sansFont ?: Typeface.DEFAULT_BOLD, Typeface.BOLD)
         fontFeatureSettings = "tnum"
         setTextColor(0xFFFFFFFF.toInt())
@@ -197,9 +210,8 @@ class OriginIslandPopupView(
             rightImage.setImageResource(R.drawable.img_xm4_right_bud)
             rightPercent.visibility = View.VISIBLE
             leftFloatAnim = startFloat(leftImage, 0L)
-            rightFloatAnim = startFloat(rightImage, 160L)
+            rightFloatAnim = startFloat(rightImage, 150L)
         } else {
-            // Chụp tai / vòng cổ: icon bên trái camera, % pin bên phải camera
             leftImage.visibility = View.VISIBLE
             leftImage.setImageResource(R.drawable.img_sony_over_ear)
             leftPercent.visibility = View.GONE
@@ -257,12 +269,8 @@ class OriginIslandPopupView(
             bindPercent(leftPercent, leftBolt, if (hasL) battery.left else -1, battery.leftCharging)
             bindPercent(rightPercent, rightBolt, if (hasR) battery.right else -1, battery.rightCharging)
 
-            // Nếu chưa nhận dữ liệu tai nào (hoặc preview mặc định) -> mở cả 2 bên
-            val wantLeft = if (!hasL && !hasR) 1f else if (hasL) 1f else 0f
-            val wantRight = if (!hasL && !hasR) 1f else if (hasR) 1f else 0f
-
-            targetLeftExpand = wantLeft
-            targetRightExpand = wantRight
+            targetLeftExpand = if (!hasL && !hasR) 1f else if (hasL) 1f else 0f
+            targetRightExpand = if (!hasL && !hasR) 1f else if (hasR) 1f else 0f
         } else {
             bindPercent(rightPercent, rightBolt, battery.primarySingleLevel, battery.primarySingleCharging)
             targetLeftExpand = 1f
@@ -271,7 +279,7 @@ class OriginIslandPopupView(
 
         requestLayout()
         if (hasAppeared && !isCollapsing) {
-            animateTo(targetLeftExpand, targetRightExpand, durationMs = 360L, overshoot = true)
+            animateWingsTo(targetLeftExpand, targetRightExpand, durationMs = 340L, overshoot = true)
         }
     }
 
@@ -288,24 +296,70 @@ class OriginIslandPopupView(
         bolt.visibility = if (charging && valid) View.VISIBLE else View.GONE
     }
 
+    /**
+     * Hiệu ứng 2 nhịp:
+     * 1) Rớt từ vùng camera xuống dưới thanh trạng thái thành viên tròn đen nhỏ.
+     * 2) Dãn ra 2 bên (2 tai) hoặc chỉ 1 bên L/R (1 tai).
+     */
     fun animateExpandIn(animate: Boolean = true) {
         hasAppeared = true
         isCollapsing = false
+        activeAnim?.cancel()
+
         if (!animate) {
-            expandAnimator?.cancel()
+            dropOffsetY = 0f
+            currentAlpha = 1f
+            alpha = 1f
+            translationY = 0f
             leftExpand = targetLeftExpand
             rightExpand = targetRightExpand
             applyWingVisuals()
             invalidate()
             return
         }
+
+        val startDrop = -dropDistancePx.toFloat().coerceAtLeast(24f * d)
+        dropOffsetY = startDrop
+        currentAlpha = 0f
+        alpha = 0f
+        translationY = startDrop
         leftExpand = 0f
         rightExpand = 0f
         applyWingVisuals()
         invalidate()
+
         post {
-            if (!isCollapsing) {
-                animateTo(targetLeftExpand, targetRightExpand, durationMs = 460L, overshoot = true)
+            if (isCollapsing) return@post
+
+            val dropAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 210L
+                interpolator = DecelerateInterpolator(1.6f)
+                addUpdateListener { anim ->
+                    val t = anim.animatedValue as Float
+                    dropOffsetY = startDrop * (1f - t)
+                    translationY = dropOffsetY
+                    currentAlpha = (t * 1.6f).coerceIn(0f, 1f)
+                    alpha = currentAlpha
+                    invalidate()
+                }
+            }
+
+            val expandAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+                startDelay = 150L
+                duration = 360L
+                interpolator = OvershootInterpolator(1.0f)
+                addUpdateListener { anim ->
+                    val t = anim.animatedValue as Float
+                    leftExpand = (targetLeftExpand * t).coerceAtLeast(0f)
+                    rightExpand = (targetRightExpand * t).coerceAtLeast(0f)
+                    applyWingVisuals()
+                    invalidate()
+                }
+            }
+
+            activeAnim = AnimatorSet().apply {
+                playTogether(dropAnim, expandAnim)
+                start()
             }
         }
     }
@@ -313,22 +367,65 @@ class OriginIslandPopupView(
     fun animateCollapseOut(onEnd: () -> Unit) {
         if (isCollapsing) return
         isCollapsing = true
-        animateTo(0f, 0f, durationMs = 260L, overshoot = false, onEnd = onEnd)
+        activeAnim?.cancel()
+
+        val fromLeft = leftExpand
+        val fromRight = rightExpand
+        val endDrop = -dropDistancePx.toFloat().coerceAtLeast(24f * d)
+
+        val collapseAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 190L
+            interpolator = DecelerateInterpolator(1.5f)
+            addUpdateListener { anim ->
+                val t = anim.animatedValue as Float
+                leftExpand = (fromLeft * (1f - t)).coerceAtLeast(0f)
+                rightExpand = (fromRight * (1f - t)).coerceAtLeast(0f)
+                applyWingVisuals()
+                invalidate()
+            }
+        }
+
+        val liftAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+            startDelay = 120L
+            duration = 180L
+            interpolator = AccelerateDecelerateInterpolator()
+            addUpdateListener { anim ->
+                val t = anim.animatedValue as Float
+                dropOffsetY = endDrop * t
+                translationY = dropOffsetY
+                currentAlpha = (1f - t).coerceIn(0f, 1f)
+                alpha = currentAlpha
+            }
+        }
+
+        activeAnim = AnimatorSet().apply {
+            playTogether(collapseAnim, liftAnim)
+            addListener(object : AnimatorListenerAdapter() {
+                private var cancelled = false
+                override fun onAnimationCancel(animation: Animator) {
+                    cancelled = true
+                }
+
+                override fun onAnimationEnd(animation: Animator) {
+                    if (!cancelled) onEnd()
+                }
+            })
+            start()
+        }
     }
 
-    private fun animateTo(
+    private fun animateWingsTo(
         toLeft: Float,
         toRight: Float,
         durationMs: Long,
         overshoot: Boolean,
-        onEnd: (() -> Unit)? = null,
     ) {
-        expandAnimator?.cancel()
+        activeAnim?.cancel()
         val fromLeft = leftExpand
         val fromRight = rightExpand
-        expandAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+        activeAnim = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = durationMs
-            interpolator = if (overshoot) OvershootInterpolator(1.05f) else DecelerateInterpolator(1.8f)
+            interpolator = if (overshoot) OvershootInterpolator(0.95f) else DecelerateInterpolator(1.6f)
             addUpdateListener { anim ->
                 val t = anim.animatedValue as Float
                 leftExpand = (fromLeft + (toLeft - fromLeft) * t).coerceAtLeast(0f)
@@ -336,28 +433,16 @@ class OriginIslandPopupView(
                 applyWingVisuals()
                 invalidate()
             }
-            if (onEnd != null) {
-                addListener(object : android.animation.AnimatorListenerAdapter() {
-                    private var cancelled = false
-                    override fun onAnimationCancel(animation: android.animation.Animator) {
-                        cancelled = true
-                    }
-
-                    override fun onAnimationEnd(animation: android.animation.Animator) {
-                        if (!cancelled) onEnd()
-                    }
-                })
-            }
             start()
         }
     }
 
     private fun applyWingVisuals() {
-        val lVis = ((leftExpand - 0.16f) / 0.62f).coerceIn(0f, 1f)
+        val lVis = ((leftExpand - 0.14f) / 0.62f).coerceIn(0f, 1f)
         leftWing.alpha = lVis
         leftWing.translationX = (1f - leftExpand.coerceIn(0f, 1f)) * (10f * d)
 
-        val rVis = ((rightExpand - 0.16f) / 0.62f).coerceIn(0f, 1f)
+        val rVis = ((rightExpand - 0.14f) / 0.62f).coerceIn(0f, 1f)
         rightWing.alpha = rVis
         rightWing.translationX = -(1f - rightExpand.coerceIn(0f, 1f)) * (10f * d)
     }
@@ -369,37 +454,85 @@ class OriginIslandPopupView(
         rightWing.measure(wChildSpec, hSpec)
 
         val maxWing = maxOf(leftWing.measuredWidth, rightWing.measuredWidth)
-        // Đệm 16dp mỗi bên để hiệu ứng overshoot không bị cắt mép cửa sổ
-        val desiredWidth = effectiveGapPx + maxWing * 2 + (32 * d).toInt()
+        // Đệm 20dp mỗi bên để hiệu ứng overshoot không bị cắt mép cửa sổ
+        val desiredWidth = baseCircleWidthPx + maxWing * 2 + (40 * d).toInt()
         val finalW = resolveSize(desiredWidth, widthMeasureSpec)
         setMeasuredDimension(finalW, pillHeightPx + (4 * d).toInt())
     }
 
-    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
-        val centerX = width / 2
-        val halfGap = effectiveGapPx / 2
-        val vTop = 0
-
-        leftWing.layout(
-            centerX - halfGap - leftWing.measuredWidth,
-            vTop,
-            centerX - halfGap,
-            vTop + pillHeightPx,
-        )
-        rightWing.layout(
-            centerX + halfGap,
-            vTop,
-            centerX + halfGap + rightWing.measuredWidth,
-            vTop + pillHeightPx,
-        )
-    }
-
     private fun currentPillBounds(): Pair<Float, Float> {
         val centerX = width / 2f
-        val halfGap = effectiveGapPx / 2f
-        val pLeft = centerX - halfGap - leftWing.measuredWidth * leftExpand
-        val pRight = centerX + halfGap + rightWing.measuredWidth * rightExpand
-        return pLeft to pRight
+        val bothActive = targetLeftExpand > 0.5f && targetRightExpand > 0.5f
+        val onlyLeft = targetLeftExpand > 0.5f && targetRightExpand <= 0.5f
+        val onlyRight = targetRightExpand > 0.5f && targetLeftExpand <= 0.5f
+
+        val lW = leftWing.measuredWidth.toFloat()
+        val rW = rightWing.measuredWidth.toFloat()
+
+        return when {
+            bothActive -> {
+                val fullL = lW * leftExpand
+                val fullR = rW * rightExpand
+                val halfBase = baseCircleWidthPx / 2f * (1f - maxOf(leftExpand, rightExpand).coerceIn(0f, 1f))
+                (centerX - halfBase - fullL) to (centerX + halfBase + fullR)
+            }
+            onlyLeft -> {
+                val targetW = lW.coerceAtLeast(baseCircleWidthPx.toFloat())
+                val curW = baseCircleWidthPx + (targetW - baseCircleWidthPx) * leftExpand
+                val anchorRight = centerX + baseCircleWidthPx / 2f
+                (anchorRight - curW) to anchorRight
+            }
+            onlyRight -> {
+                val targetW = rW.coerceAtLeast(baseCircleWidthPx.toFloat())
+                val curW = baseCircleWidthPx + (targetW - baseCircleWidthPx) * rightExpand
+                val anchorLeft = centerX - baseCircleWidthPx / 2f
+                anchorLeft to (anchorLeft + curW)
+            }
+            else -> (centerX - baseCircleWidthPx / 2f) to (centerX + baseCircleWidthPx / 2f)
+        }
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        val centerX = width / 2
+        val onlyLeft = targetLeftExpand > 0.5f && targetRightExpand <= 0.5f
+        val onlyRight = targetRightExpand > 0.5f && targetLeftExpand <= 0.5f
+
+        when {
+            onlyLeft -> {
+                val anchorRight = centerX + baseCircleWidthPx / 2
+                leftWing.layout(
+                    anchorRight - leftWing.measuredWidth,
+                    0,
+                    anchorRight,
+                    pillHeightPx,
+                )
+                rightWing.layout(centerX, 0, centerX, pillHeightPx)
+            }
+            onlyRight -> {
+                val anchorLeft = centerX - baseCircleWidthPx / 2
+                leftWing.layout(centerX, 0, centerX, pillHeightPx)
+                rightWing.layout(
+                    anchorLeft,
+                    0,
+                    anchorLeft + rightWing.measuredWidth,
+                    pillHeightPx,
+                )
+            }
+            else -> {
+                leftWing.layout(
+                    centerX - leftWing.measuredWidth,
+                    0,
+                    centerX,
+                    pillHeightPx,
+                )
+                rightWing.layout(
+                    centerX,
+                    0,
+                    centerX + rightWing.measuredWidth,
+                    pillHeightPx,
+                )
+            }
+        }
     }
 
     override fun dispatchDraw(canvas: Canvas) {
@@ -415,6 +548,13 @@ class OriginIslandPopupView(
         val save = canvas.save()
         canvas.clipPath(pillPath)
         super.dispatchDraw(canvas)
+
+        // Vạch chấm ngăn cách mảnh ở giữa khi hiển thị đồng thời cả 2 bên
+        val showDivider = leftExpand > 0.45f && rightExpand > 0.45f
+        if (showDivider) {
+            dividerPaint.alpha = (((minOf(leftExpand, rightExpand) - 0.45f) / 0.4f).coerceIn(0f, 1f) * 90).toInt()
+            canvas.drawCircle(width / 2f, pillHeightPx / 2f, 1.5f * d, dividerPaint)
+        }
         canvas.restoreToCount(save)
     }
 
@@ -450,7 +590,6 @@ class OriginIslandPopupView(
                         if (!isPreview) {
                             onOpenAppClick()
                         } else {
-                            // Xem thử: chạm vào đảo để phát lại hiệu ứng co giãn từ giọt nước
                             animateExpandIn(animate = true)
                         }
                         performClick()
@@ -465,8 +604,8 @@ class OriginIslandPopupView(
     override fun performClick(): Boolean = super.performClick()
 
     override fun onDetachedFromWindow() {
-        expandAnimator?.cancel()
-        expandAnimator = null
+        activeAnim?.cancel()
+        activeAnim = null
         stopFloatAnimations()
         super.onDetachedFromWindow()
     }

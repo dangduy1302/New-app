@@ -25,7 +25,8 @@ import kotlin.math.min
 /**
  * Quản lý hiển thị cửa sổ nổi Popup qua WindowManager:
  * - BOTTOM / CENTER: thẻ kính Liquid Glass (HeyMelodyPopupView).
- * - ISLAND: viên nang đen "Trên đảo" dãn ra/co vào từ chính giọt nước camera (OriginIslandPopupView).
+ * - ISLAND: viên thuốc đen "Trên đảo" thả xuống ngay dưới thanh trạng thái / camera OriginOS
+ *   rồi dãn mượt sang 2 bên (2 tai) hoặc 1 bên (1 tai).
  */
 class HeyMelodyOverlayManager(private val context: Context) {
 
@@ -112,6 +113,8 @@ class HeyMelodyOverlayManager(private val context: Context) {
         val metrics = windowManager.currentWindowMetrics
         val navInsetBottom = metrics.windowInsets
             .getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars()).bottom
+        val statusBarInsetTop = metrics.windowInsets
+            .getInsetsIgnoringVisibility(WindowInsets.Type.statusBars()).top
         val screenWidth = metrics.bounds.width()
         val isIsland = settings.position == PopupPosition.ISLAND
 
@@ -123,26 +126,15 @@ class HeyMelodyOverlayManager(private val context: Context) {
             null
         }
 
-        val islandPillHeightPx = if (cutoutRect != null) {
-            (cutoutRect.height() + (4 * d).toInt()).coerceIn((28 * d).toInt(), (38 * d).toInt())
-        } else {
-            (32 * d).toInt()
-        }
-        val islandGapPx = if (cutoutRect != null) {
-            (cutoutRect.width() + (10 * d).toInt()).coerceIn(islandPillHeightPx, (58 * d).toInt())
-        } else {
-            islandPillHeightPx
-        }
-        val islandTopY = if (cutoutRect != null) {
-            (cutoutRect.top - (islandPillHeightPx - cutoutRect.height()) / 2).coerceAtLeast((2 * d).toInt())
-        } else {
-            (8 * d).toInt()
-        }
-        val islandOffsetX = if (cutoutRect != null) {
-            ((cutoutRect.left + cutoutRect.right) / 2) - (screenWidth / 2)
-        } else {
-            0
-        }
+        // Đặt viên thuốc đen ngay dưới thanh trạng thái / giọt nước camera để không bao giờ đè lên icon hệ thống
+        val safeTopEdge = maxOf(
+            statusBarInsetTop,
+            cutoutRect?.bottom ?: 0,
+            (28 * d).toInt(),
+        )
+        val islandTopY = safeTopEdge + (6 * d).toInt()
+        val dropDistancePx = (islandTopY - (cutoutRect?.top ?: (6 * d).toInt()))
+            .coerceIn((26 * d).toInt(), (44 * d).toInt())
 
         val cardWidth = if (isIsland) {
             WindowManager.LayoutParams.WRAP_CONTENT
@@ -167,9 +159,9 @@ class HeyMelodyOverlayManager(private val context: Context) {
             OriginIslandPopupView(
                 context = context,
                 deviceInfo = deviceInfo,
+                initialBattery = battery,
                 isPreview = isPreview,
-                pillHeightPx = islandPillHeightPx,
-                cutoutGapPx = islandGapPx,
+                dropDistancePx = dropDistancePx,
                 onDismissClick = { dismiss() },
                 onOpenAppClick = openAppAction,
                 onInteraction = interactionAction,
@@ -180,6 +172,7 @@ class HeyMelodyOverlayManager(private val context: Context) {
                 deviceInfo = deviceInfo,
                 isPreview = isPreview,
                 settings = settings,
+                initialBattery = battery,
                 onDismissClick = { dismiss() },
                 onOpenAppClick = openAppAction,
                 onInteraction = interactionAction,
@@ -214,7 +207,7 @@ class HeyMelodyOverlayManager(private val context: Context) {
                 PopupPosition.ISLAND -> {
                     fitInsetsTypes = 0
                     gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                    x = islandOffsetX
+                    x = 0
                     y = islandTopY
                 }
                 PopupPosition.CENTER -> {
@@ -238,10 +231,7 @@ class HeyMelodyOverlayManager(private val context: Context) {
 
             when (popupView) {
                 is HeyMelodyPopupView -> popupView.updateDeviceAndBattery(deviceInfo, battery)
-                is OriginIslandPopupView -> {
-                    popupView.updateDeviceAndBattery(deviceInfo, battery)
-                    popupView.animateExpandIn(animate = animateIn)
-                }
+                is OriginIslandPopupView -> popupView.animateExpandIn(animate = animateIn)
             }
 
             if (animateIn && popupView !is OriginIslandPopupView) {
@@ -307,7 +297,7 @@ class HeyMelodyOverlayManager(private val context: Context) {
                     activePosition = null
                     isDismissing = false
                 }
-            }, 380L)
+            }, 420L)
         }
     }
 
