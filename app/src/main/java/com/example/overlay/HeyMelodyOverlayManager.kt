@@ -4,11 +4,13 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.graphics.PixelFormat
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
@@ -21,15 +23,18 @@ import com.example.data.PopupSettings
 import kotlin.math.min
 
 /**
- * Quản lý hiển thị cửa sổ nổi Popup Liquid Glass qua WindowManager.
- * Giữ nguyên chữ ký hàm để tương thích hoàn toàn với BudsMonitorService bản cũ.
+ * Quản lý hiển thị cửa sổ nổi Popup qua WindowManager:
+ * - BOTTOM / CENTER: thẻ kính Liquid Glass (HeyMelodyPopupView).
+ * - ISLAND: viên thuốc "Trên đảo" ôm quanh camera đục lỗ (OriginIslandPopupView).
  */
 class HeyMelodyOverlayManager(private val context: Context) {
 
     companion object {
         private val mainHandler = Handler(Looper.getMainLooper())
         @Volatile
-        private var activeView: HeyMelodyPopupView? = null
+        private var activeView: View? = null
+        @Volatile
+        private var activePosition: PopupPosition? = null
         @Volatile
         private var dismissRunnable: Runnable? = null
         @Volatile
@@ -61,8 +66,11 @@ class HeyMelodyOverlayManager(private val context: Context) {
             lastIsPreview = isPreview
 
             val existing = activeView
-            if (existing != null && !isDismissing) {
-                existing.updateDeviceAndBattery(deviceInfo, battery)
+            if (existing != null && !isDismissing && activePosition == settings.position) {
+                when (existing) {
+                    is HeyMelodyPopupView -> existing.updateDeviceAndBattery(deviceInfo, battery)
+                    is OriginIslandPopupView -> existing.updateDeviceAndBattery(deviceInfo, battery)
+                }
                 scheduleAutoDismiss(settings.autoDismissSeconds)
                 return@post
             }
@@ -70,6 +78,7 @@ class HeyMelodyOverlayManager(private val context: Context) {
             if (existing != null) {
                 safeRemove(existing)
                 activeView = null
+                activePosition = null
                 isDismissing = false
             }
 
@@ -77,7 +86,7 @@ class HeyMelodyOverlayManager(private val context: Context) {
         }
     }
 
-    /** Làm mới màu sắc ngay lập tức khi đổi Trắng / Đen / Hệ thống lúc popup đang hiển thị. */
+    /** Làm mới màu sắc / vị trí ngay lập tức khi đổi giao diện lúc popup đang hiển thị. */
     fun refreshTheme(settings: PopupSettings) {
         mainHandler.post {
             val view = activeView ?: return@post
@@ -85,6 +94,7 @@ class HeyMelodyOverlayManager(private val context: Context) {
             val bat = lastBattery ?: return@post
             safeRemove(view)
             activeView = null
+            activePosition = null
             isDismissing = false
             addPopupWindow(info, bat, settings, lastIsPreview, animateIn = false)
         }
@@ -103,30 +113,57 @@ class HeyMelodyOverlayManager(private val context: Context) {
         val navInsetBottom = metrics.windowInsets
             .getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars()).bottom
         val screenWidth = metrics.bounds.width()
-        val maxCardWidth = (420 * d).toInt()
-        val cardWidth = min(screenWidth - (28 * d).toInt(), maxCardWidth)
+        val isIsland = settings.position == PopupPosition.ISLAND
 
-        val popup = HeyMelodyPopupView(
-            context = context,
-            deviceInfo = deviceInfo,
-            isPreview = isPreview,
-            settings = settings,
-            onDismissClick = { dismiss() },
-            onOpenAppClick = {
-                dismiss()
-                val intent = Intent(context, MainActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                }
-                context.startActivity(intent)
-            },
-            onInteraction = {
-                if (settings.autoDismissSeconds > 0) {
-                    scheduleAutoDismiss(settings.autoDismissSeconds)
-                }
-            },
-        )
+        val cutoutBottomPx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            metrics.windowInsets.displayCutout?.boundingRects?.maxOfOrNull { it.bottom } ?: 0
+        } else {
+            0
+        }
 
-        popup.setOnTouchListener { _, event ->
+        val cardWidth = if (isIsland) {
+            min(screenWidth - (20 * d).toInt(), (368 * d).toInt())
+        } else {
+            min(screenWidth - (28 * d).toInt(), (420 * d).toInt())
+        }
+
+        val openAppAction = {
+            dismiss()
+            val intent = Intent(context, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+            context.startActivity(intent)
+        }
+        val interactionAction = {
+            if (settings.autoDismissSeconds > 0) {
+                scheduleAutoDismiss(settings.autoDismissSeconds)
+            }
+        }
+
+        val popupView: View = if (isIsland) {
+            OriginIslandPopupView(
+                context = context,
+                deviceInfo = deviceInfo,
+                isPreview = isPreview,
+                settings = settings,
+                cutoutBottomPx = cutoutBottomPx,
+                onDismissClick = { dismiss() },
+                onOpenAppClick = openAppAction,
+                onInteraction = interactionAction,
+            )
+        } else {
+            HeyMelodyPopupView(
+                context = context,
+                deviceInfo = deviceInfo,
+                isPreview = isPreview,
+                settings = settings,
+                onDismissClick = { dismiss() },
+                onOpenAppClick = openAppAction,
+                onInteraction = interactionAction,
+            )
+        }
+
+        popupView.setOnTouchListener { _, event ->
             if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
                 dismiss()
                 true
@@ -146,35 +183,69 @@ class HeyMelodyOverlayManager(private val context: Context) {
             flags,
             PixelFormat.TRANSLUCENT,
         ).apply {
-            fitInsetsTypes = WindowInsets.Type.navigationBars()
-            if (settings.position == PopupPosition.CENTER) {
-                gravity = Gravity.CENTER
-                y = 0
-            } else {
-                gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-                y = (16 * d).toInt().coerceAtLeast(if (navInsetBottom > 0) (16 * d).toInt() else (18 * d).toInt())
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+            when (settings.position) {
+                PopupPosition.ISLAND -> {
+                    fitInsetsTypes = 0
+                    gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                    y = (6 * d).toInt()
+                }
+                PopupPosition.CENTER -> {
+                    fitInsetsTypes = WindowInsets.Type.navigationBars()
+                    gravity = Gravity.CENTER
+                    y = 0
+                }
+                PopupPosition.BOTTOM -> {
+                    fitInsetsTypes = WindowInsets.Type.navigationBars()
+                    gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                    y = (16 * d).toInt().coerceAtLeast(if (navInsetBottom > 0) (16 * d).toInt() else (18 * d).toInt())
+                }
             }
         }
 
         runCatching {
-            windowManager.addView(popup, params)
-            activeView = popup
+            windowManager.addView(popupView, params)
+            activeView = popupView
+            activePosition = settings.position
             isDismissing = false
-            popup.updateDeviceAndBattery(deviceInfo, battery)
+
+            when (popupView) {
+                is HeyMelodyPopupView -> popupView.updateDeviceAndBattery(deviceInfo, battery)
+                is OriginIslandPopupView -> popupView.updateDeviceAndBattery(deviceInfo, battery)
+            }
 
             if (animateIn) {
-                popup.translationY = 160f * d
-                popup.scaleX = 0.90f
-                popup.scaleY = 0.90f
-                popup.alpha = 0f
-                popup.animate()
-                    .translationY(0f)
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .alpha(1f)
-                    .setDuration(380L)
-                    .setInterpolator(OvershootInterpolator(0.85f))
-                    .start()
+                if (isIsland) {
+                    popupView.pivotY = 0f
+                    popupView.translationY = -14f * d
+                    popupView.scaleX = 0.44f
+                    popupView.scaleY = 0.56f
+                    popupView.alpha = 0f
+                    popupView.animate()
+                        .translationY(0f)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .alpha(1f)
+                        .setDuration(380L)
+                        .setInterpolator(OvershootInterpolator(0.95f))
+                        .start()
+                } else {
+                    popupView.translationY = 160f * d
+                    popupView.scaleX = 0.90f
+                    popupView.scaleY = 0.90f
+                    popupView.alpha = 0f
+                    popupView.animate()
+                        .translationY(0f)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .alpha(1f)
+                        .setDuration(380L)
+                        .setInterpolator(OvershootInterpolator(0.85f))
+                        .start()
+                }
             }
 
             scheduleAutoDismiss(settings.autoDismissSeconds)
@@ -187,18 +258,31 @@ class HeyMelodyOverlayManager(private val context: Context) {
             val view = activeView ?: return@post
             if (isDismissing) return@post
             isDismissing = true
+            val wasIsland = activePosition == PopupPosition.ISLAND
             val d = context.resources.displayMetrics.density
             view.animate().cancel()
-            view.animate()
-                .translationY(140f * d)
-                .scaleX(0.92f)
-                .scaleY(0.92f)
-                .alpha(0f)
-                .setDuration(210L)
-                .setInterpolator(DecelerateInterpolator(1.6f))
+            val anim = if (wasIsland) {
+                view.animate()
+                    .translationY(-18f * d)
+                    .scaleX(0.42f)
+                    .scaleY(0.50f)
+                    .alpha(0f)
+                    .setDuration(220L)
+            } else {
+                view.animate()
+                    .translationY(140f * d)
+                    .scaleX(0.92f)
+                    .scaleY(0.92f)
+                    .alpha(0f)
+                    .setDuration(210L)
+            }
+            anim.setInterpolator(DecelerateInterpolator(1.6f))
                 .withEndAction {
                     safeRemove(view)
-                    if (activeView === view) activeView = null
+                    if (activeView === view) {
+                        activeView = null
+                        activePosition = null
+                    }
                     isDismissing = false
                 }
                 .start()
@@ -207,13 +291,14 @@ class HeyMelodyOverlayManager(private val context: Context) {
                 if (activeView === view) {
                     safeRemove(view)
                     activeView = null
+                    activePosition = null
                     isDismissing = false
                 }
             }, 340L)
         }
     }
 
-    private fun safeRemove(view: HeyMelodyPopupView) {
+    private fun safeRemove(view: View) {
         runCatching { windowManager.removeViewImmediate(view) }
     }
 

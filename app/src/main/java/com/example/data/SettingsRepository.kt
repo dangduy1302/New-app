@@ -22,6 +22,7 @@ enum class PopupThemeMode {
 enum class PopupPosition {
     BOTTOM,
     CENTER,
+    ISLAND,
 }
 
 data class PopupSettings(
